@@ -1,15 +1,14 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
-  CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
   UserPlus,
 } from 'lucide-react';
-import api from '../api/axios';
 import AuthLayout from '../components/AuthLayout';
+import { useAuth } from '../context/authContextValue';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
@@ -20,6 +19,11 @@ const ROLE_OPTIONS = [
 ];
 
 export default function RegisterPage() {
+  const { register } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTo = location.state?.from?.pathname || '/dashboard';
+
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -29,7 +33,6 @@ export default function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [apiError, setApiError] = useState('');
-  const [registeredUser, setRegisteredUser] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const validate = () => {
@@ -72,23 +75,18 @@ export default function RegisterPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setApiError('');
-    setRegisteredUser(null);
 
     if (!validate()) return;
 
     setIsSubmitting(true);
     try {
-      const { data } = await api.post(
-        '/auth/register',
-        {
-          name: formData.name.trim(),
-          email: formData.email.trim().toLowerCase(),
-          password: formData.password,
-          role: formData.role,
-        },
-        { withCredentials: true }
-      );
-      setRegisteredUser(data.user);
+      await register({
+        name: formData.name.trim(),
+        email: formData.email.trim().toLowerCase(),
+        password: formData.password,
+        role: formData.role,
+      });
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       setApiError(
         err.response?.data?.message || 'Registration failed. Please try again.'
@@ -110,19 +108,6 @@ export default function RegisterPage() {
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{apiError}</span>
-        </div>
-      )}
-
-      {registeredUser && (
-        <div
-          role="status"
-          className="mb-5 flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-sm text-emerald-800"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          <span>
-            Account created for <strong>{registeredUser.name}</strong> (
-            {registeredUser.role}).
-          </span>
         </div>
       )}
 

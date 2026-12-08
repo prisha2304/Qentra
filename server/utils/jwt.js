@@ -74,3 +74,11 @@ export const getAuthCookieOptions = () => {
 export const setAuthCookie = (res, token) => {
   res.cookie(AUTH_COOKIE_NAME, token, getAuthCookieOptions());
 };
+
+/**
+ * Clear the HTTP-only authentication cookie using matching cookie options.
+ */
+export const clearAuthCookie = (res) => {
+  const { maxAge: _maxAge, ...cookieOptions } = getAuthCookieOptions();
+  res.clearCookie(AUTH_COOKIE_NAME, cookieOptions);
+};

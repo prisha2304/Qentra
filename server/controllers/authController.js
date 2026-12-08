@@ -1,6 +1,6 @@
 import User, { PUBLIC_REGISTRATION_ROLES, USER_ROLES } from '../models/User.js';
 import asyncHandler from '../utils/asyncHandler.js';
-import { generateToken, setAuthCookie } from '../utils/jwt.js';
+import { clearAuthCookie, generateToken, setAuthCookie } from '../utils/jwt.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
@@ -109,4 +109,28 @@ export const login = asyncHandler(async (req, res) => {
   }
 
   return issueAuthResponse(res, 200, 'Login successful', user);
+});
+
+/**
+ * GET /api/auth/me
+ * Return the currently authenticated user's safe profile.
+ */
+export const getMe = asyncHandler(async (req, res) => {
+  return res.status(200).json({
+    status: 'success',
+    user: req.user,
+  });
+});
+
+/**
+ * POST /api/auth/logout
+ * Clear the HTTP-only authentication cookie.
+ */
+export const logout = asyncHandler(async (req, res) => {
+  clearAuthCookie(res);
+
+  return res.status(200).json({
+    status: 'success',
+    message: 'Logged out successfully',
+  });
 });

@@ -1,12 +1,17 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
-import api from '../api/axios';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
+import { useAuth } from '../context/authContextValue';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function LoginPage() {
+  const { login } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTo = location.state?.from?.pathname || '/dashboard';
+
   const [formData, setFormData] = useState({
     email: '',
     password: '',
@@ -14,7 +19,6 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [apiError, setApiError] = useState('');
-  const [authUser, setAuthUser] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const validate = () => {
@@ -47,21 +51,16 @@ export default function LoginPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setApiError('');
-    setAuthUser(null);
 
     if (!validate()) return;
 
     setIsSubmitting(true);
     try {
-      const { data } = await api.post(
-        '/auth/login',
-        {
-          email: formData.email.trim().toLowerCase(),
-          password: formData.password,
-        },
-        { withCredentials: true }
-      );
-      setAuthUser(data.user);
+      await login({
+        email: formData.email.trim().toLowerCase(),
+        password: formData.password,
+      });
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       setApiError(
         err.response?.data?.message || 'Unable to sign in. Please try again.'
@@ -83,18 +82,6 @@ export default function LoginPage() {
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{apiError}</span>
-        </div>
-      )}
-
-      {authUser && (
-        <div
-          role="status"
-          className="mb-5 flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-sm text-emerald-800"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          <span>
-            Signed in as <strong>{authUser.name}</strong> ({authUser.role}).
-          </span>
         </div>
       )}
 
