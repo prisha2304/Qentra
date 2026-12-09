@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
@@ -7,7 +8,13 @@ import healthRoutes from './routes/healthRoutes.js';
 import authRoutes from './routes/authRoutes.js';
 import businessRoutes from './routes/businessRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import staffInviteRoutes from './routes/staffInviteRoutes.js';
+import queueRoutes from './routes/queueRoutes.js';
+import appointmentRoutes from './routes/appointmentRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
+import dashboardRoutes from './routes/dashboardRoutes.js';
 import { notFound, errorHandler } from './middleware/errorMiddleware.js';
+import { initSocket } from './socket/socketHandler.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -27,13 +34,21 @@ app.use('/api/health', healthRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/businesses', businessRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/staff', staffInviteRoutes);
+app.use('/api/queues', queueRoutes);
+app.use('/api/appointments', appointmentRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
 
+const httpServer = http.createServer(app);
+initSocket(httpServer, CLIENT_URL);
+
 const startServer = async () => {
   await connectDB();
-  app.listen(PORT, () => {
+  httpServer.listen(PORT, () => {
     console.log(
       `Qentra server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`
     );

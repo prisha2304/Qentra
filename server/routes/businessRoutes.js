@@ -9,6 +9,7 @@ import { authorizeRoles, protect } from '../middleware/authMiddleware.js';
 import { USER_ROLES } from '../models/User.js';
 import branchRoutes from './branchRoutes.js';
 import serviceRoutes from './serviceRoutes.js';
+import staffRoutes from './staffRoutes.js';
 
 const router = Router();
 
@@ -21,5 +22,6 @@ router.patch('/:businessId', updateMyBusiness);
 
 router.use('/:businessId/branches', branchRoutes);
 router.use('/:businessId/services', serviceRoutes);
+router.use('/:businessId/staff', staffRoutes);
 
 export default router;

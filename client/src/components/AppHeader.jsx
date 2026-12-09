@@ -1,7 +1,18 @@
 import { useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { Building2, Layers, Loader2, LogOut, PlusCircle, ShieldCheck } from 'lucide-react';
+import {
+  Building2,
+  Calendar,
+  Layers,
+  ListOrdered,
+  Loader2,
+  LogOut,
+  PlusCircle,
+  ShieldCheck,
+} from 'lucide-react';
 import { useAuth } from '../context/authContextValue';
+import { disconnectSocket } from '../utils/socket';
+import NotificationBell from './NotificationBell';
 
 const navLinkClass = ({ isActive }) =>
   `rounded-lg px-3 py-1.5 text-sm font-medium transition ${
@@ -18,6 +29,7 @@ export default function AppHeader() {
   const handleLogout = async () => {
     setIsLoggingOut(true);
     try {
+      disconnectSocket();
       await logout();
       navigate('/login', { replace: true });
     } finally {
@@ -43,18 +55,64 @@ export default function AppHeader() {
               Dashboard
             </NavLink>
 
+            {user?.role === 'CUSTOMER' && (
+              <>
+                <NavLink to="/queues" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <ListOrdered className="h-4 w-4" />
+                    Queues
+                  </span>
+                </NavLink>
+                <NavLink to="/appointments/book" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <PlusCircle className="h-4 w-4" />
+                    Book Appointment
+                  </span>
+                </NavLink>
+                <NavLink to="/appointments" end className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="h-4 w-4" />
+                    My Appointments
+                  </span>
+                </NavLink>
+              </>
+            )}
+
             {user?.role === 'BUSINESS_OWNER' && (
               <>
                 <NavLink to="/businesses" end className={navLinkClass}>
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 className="h-4 w-4" />
-                    My Businesses
+                    Businesses
                   </span>
                 </NavLink>
-                <NavLink to="/businesses/new" className={navLinkClass}>
+                <NavLink to="/manage/queues" className={navLinkClass}>
                   <span className="inline-flex items-center gap-1.5">
-                    <PlusCircle className="h-4 w-4" />
-                    Register Business
+                    <ListOrdered className="h-4 w-4" />
+                    Queues
+                  </span>
+                </NavLink>
+                <NavLink to="/manage/appointments" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="h-4 w-4" />
+                    Appointments
+                  </span>
+                </NavLink>
+              </>
+            )}
+
+            {user?.role === 'BUSINESS_STAFF' && (
+              <>
+                <NavLink to="/manage/queues" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <ListOrdered className="h-4 w-4" />
+                    Queues
+                  </span>
+                </NavLink>
+                <NavLink to="/manage/appointments" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="h-4 w-4" />
+                    Appointments
                   </span>
                 </NavLink>
               </>
@@ -71,19 +129,22 @@ export default function AppHeader() {
           </nav>
         </div>
 
-        <button
-          type="button"
-          onClick={handleLogout}
-          disabled={isLoggingOut}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-        >
-          {isLoggingOut ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <LogOut className="h-4 w-4" />
-          )}
-          Sign out
-        </button>
+        <div className="flex items-center gap-2.5">
+          <NotificationBell />
+          <button
+            type="button"
+            onClick={handleLogout}
+            disabled={isLoggingOut}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+          >
+            {isLoggingOut ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <LogOut className="h-4 w-4" />
+            )}
+            Sign out
+          </button>
+        </div>
       </div>
     </header>
   );

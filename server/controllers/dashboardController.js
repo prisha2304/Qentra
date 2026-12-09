@@ -1,0 +1,219 @@
+import Appointment, {
+  ACTIVE_APPOINTMENT_STATUSES,
+} from '../models/Appointment.js';
+import Branch from '../models/Branch.js';
+import Business, { APPROVAL_STATUSES } from '../models/Business.js';
+import Notification from '../models/Notification.js';
+import Queue from '../models/Queue.js';
+import QueueTicket, {
+  ACTIVE_TICKET_STATUSES,
+  TICKET_STATUSES,
+} from '../models/QueueTicket.js';
+import StaffMembership, { STAFF_STATUSES } from '../models/StaffMembership.js';
+import User, { USER_ROLES } from '../models/User.js';
+import asyncHandler from '../utils/asyncHandler.js';
+
+const getUtcDayBounds = () => {
+  const now = new Date();
+  const start = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)
+  );
+  const end = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999)
+  );
+  return { start, end };
+};
+
+/**
+ * GET /api/dashboard/summary
+ * Return role-specific operational summary for the authenticated user.
+ */
+export const getDashboardSummary = asyncHandler(async (req, res) => {
+  const unreadNotifications = await Notification.countDocuments({
+    recipient: req.user.id,
+    isRead: false,
+  });
+
+  if (req.user.role === USER_ROLES.CUSTOMER) {
+    const now = new Date();
+    const [activeTickets, upcomingAppointments, pastAppointmentsCount] = await Promise.all([
+      QueueTicket.find({
+        customer: req.user.id,
+        status: { $in: ACTIVE_TICKET_STATUSES },
+      })
+        .populate('business', 'businessName')
+        .populate('branch', 'branchName city')
+        .populate('queue', 'name averageServiceMinutes')
+        .sort({ joinedAt: -1 }),
+      Appointment.find({
+        customer: req.user.id,
+        startTime: { $gte: now },
+        status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+      })
+        .populate('business', 'businessName')
+        .populate('branch', 'branchName city')
+        .populate('service', 'serviceName durationMinutes price')
+        .sort({ startTime: 1 })
+        .limit(5),
+      Appointment.countDocuments({
+        customer: req.user.id,
+        $or: [
+          { startTime: { $lt: now } },
+          { status: { $nin: ACTIVE_APPOINTMENT_STATUSES } },
+        ],
+      }),
+    ]);
+
+    const enrichedTickets = await Promise.all(
+      activeTickets.map(async (t) => {
+        const obj = t.toJSON();
+        if (t.status === TICKET_STATUSES.WAITING && t.queue) {
+          const ahead = await QueueTicket.countDocuments({
+            queue: t.queue._id,
+            status: TICKET_STATUSES.WAITING,
+            sequenceNumber: { $lt: t.sequenceNumber },
+          });
+          obj.position = ahead + 1;
+          obj.estimatedWaitMinutes = ahead * (t.queue.averageServiceMinutes || 15);
+        }
+        return obj;
+      })
+    );
+
+    return res.status(200).json({
+      status: 'success',
+      role: req.user.role,
+      unreadNotifications,
+      stats: {
+        activeTicketsCount: enrichedTickets.length,
+        upcomingAppointmentsCount: upcomingAppointments.length,
+        pastAppointmentsCount,
+      },
+      activeTickets: enrichedTickets,
+      upcomingAppointments,
+    });
+  }
+
+  if (req.user.role === USER_ROLES.BUSINESS_OWNER) {
+    const { start, end } = getUtcDayBounds();
+    const businesses = await Business.find({ owner: req.user.id }).select(
+      'businessName approvalStatus'
+    );
+    const bizIds = businesses.map((b) => b._id);
+
+    const [
+      branchesCount,
+      activeStaffCount,
+      activeQueuesCount,
+      waitingCustomersCount,
+      todaysAppointments,
+    ] = await Promise.all([
+      Branch.countDocuments({ business: { $in: bizIds }, isActive: true }),
+      StaffMembership.countDocuments({
+        business: { $in: bizIds },
+        status: STAFF_STATUSES.ACTIVE,
+      }),
+      Queue.countDocuments({ business: { $in: bizIds }, isActive: true }),
+      QueueTicket.countDocuments({
+        business: { $in: bizIds },
+        status: TICKET_STATUSES.WAITING,
+      }),
+      Appointment.find({
+        business: { $in: bizIds },
+        startTime: { $gte: start, $lte: end },
+      })
+        .populate('branch', 'branchName')
+        .populate('service', 'serviceName durationMinutes')
+        .populate('customer', 'name email')
+        .sort({ startTime: 1 })
+        .limit(10),
+    ]);
+
+    return res.status(200).json({
+      status: 'success',
+      role: req.user.role,
+      unreadNotifications,
+      stats: {
+        businessesCount: businesses.length,
+        approvedBusinessesCount: businesses.filter(
+          (b) => b.approvalStatus === APPROVAL_STATUSES.APPROVED
+        ).length,
+        branchesCount,
+        activeStaffCount,
+        activeQueuesCount,
+        waitingCustomersCount,
+        todaysAppointmentsCount: todaysAppointments.length,
+      },
+      todaysAppointments,
+    });
+  }
+
+  if (req.user.role === USER_ROLES.BUSINESS_STAFF) {
+    const { start, end } = getUtcDayBounds();
+    const assignments = await StaffMembership.find({
+      user: req.user.id,
+      status: STAFF_STATUSES.ACTIVE,
+    })
+      .populate('business', 'businessName approvalStatus')
+      .populate('assignedBranches', 'branchName city isActive');
+
+    const branchIds = assignments.flatMap((a) =>
+      a.assignedBranches.map((b) => b._id)
+    );
+
+    const [activeQueuesCount, waitingCustomersCount, todaysAppointments] =
+      await Promise.all([
+        Queue.countDocuments({ branch: { $in: branchIds }, isActive: true }),
+        QueueTicket.countDocuments({
+          branch: { $in: branchIds },
+          status: TICKET_STATUSES.WAITING,
+        }),
+        Appointment.find({
+          branch: { $in: branchIds },
+          startTime: { $gte: start, $lte: end },
+        })
+          .populate('branch', 'branchName')
+          .populate('service', 'serviceName durationMinutes')
+          .populate('customer', 'name email')
+          .sort({ startTime: 1 })
+          .limit(10),
+      ]);
+
+    return res.status(200).json({
+      status: 'success',
+      role: req.user.role,
+      unreadNotifications,
+      assignments,
+      stats: {
+        assignedBranchesCount: branchIds.length,
+        activeQueuesCount,
+        waitingCustomersCount,
+        todaysAppointmentsCount: todaysAppointments.length,
+      },
+      todaysAppointments,
+    });
+  }
+
+  // PLATFORM_ADMIN
+  const [totalUsers, totalBusinesses, pendingBusinesses, approvedBusinesses, activeQueues] =
+    await Promise.all([
+      User.countDocuments(),
+      Business.countDocuments(),
+      Business.countDocuments({ approvalStatus: APPROVAL_STATUSES.PENDING }),
+      Business.countDocuments({ approvalStatus: APPROVAL_STATUSES.APPROVED }),
+      Queue.countDocuments({ isActive: true }),
+    ]);
+
+  return res.status(200).json({
+    status: 'success',
+    role: req.user.role,
+    unreadNotifications,
+    stats: {
+      totalUsers,
+      totalBusinesses,
+      pendingBusinesses,
+      approvedBusinesses,
+      activeQueues,
+    },
+  });
+});

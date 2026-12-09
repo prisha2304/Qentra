@@ -153,6 +153,12 @@ export default function MyBusinessesPage() {
                   >
                     Services
                   </Link>
+                  <Link
+                    to={`/businesses/${biz.id}/staff`}
+                    className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  >
+                    Staff
+                  </Link>
                 </div>
               </div>
             ))}

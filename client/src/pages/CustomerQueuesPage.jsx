@@ -1,0 +1,309 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  ListOrdered,
+  Loader2,
+  Ticket,
+  XCircle,
+} from 'lucide-react';
+import api from '../api/axios';
+import AppHeader from '../components/AppHeader';
+import { getSocket } from '../utils/socket';
+
+export default function CustomerQueuesPage() {
+  const [queues, setQueues] = useState([]);
+  const [tickets, setTickets] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
+  const [actionErr, setActionErr] = useState('');
+  const [busyQueueId, setBusyQueueId] = useState(null);
+  const [busyTicketId, setBusyTicketId] = useState(null);
+
+  const loadAll = useCallback(async () => {
+    const [qRes, tRes] = await Promise.all([
+      api.get('/queues/available', { withCredentials: true }),
+      api.get('/queues/my-tickets', { withCredentials: true }),
+    ]);
+    return {
+      queues: qRes.data.queues || [],
+      tickets: tRes.data.tickets || [],
+    };
+  }, []);
+
+  useEffect(() => {
+    let ignore = false;
+
+    loadAll()
+      .then((data) => {
+        if (!ignore) {
+          setQueues(data.queues);
+          setTickets(data.tickets);
+        }
+      })
+      .catch((err) => {
+        if (!ignore) {
+          setError(err.response?.data?.message || 'Failed to load queues.');
+        }
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+
+    const socket = getSocket();
+    if (!socket.connected) socket.connect();
+
+    const handlePosition = (payload) => {
+      setTickets((prev) =>
+        prev.map((t) =>
+          (t._id || t.id) === payload.ticketId
+            ? {
+                ...t,
+                position: payload.position,
+                estimatedWaitMinutes: payload.estimatedWaitMinutes,
+              }
+            : t
+        )
+      );
+    };
+
+    const handleQueueUpdated = (payload) => {
+      setQueues((prev) =>
+        prev.map((q) =>
+          (q._id || q.id) === payload.queueId
+            ? { ...q, waitingCount: payload.waitingCount }
+            : q
+        )
+      );
+      loadAll()
+        .then((data) => {
+          if (!ignore) {
+            setTickets(data.tickets);
+          }
+        })
+        .catch(() => {});
+    };
+
+    socket.on('ticket:position', handlePosition);
+    socket.on('queue:updated', handleQueueUpdated);
+
+    return () => {
+      ignore = true;
+      socket.off('ticket:position', handlePosition);
+      socket.off('queue:updated', handleQueueUpdated);
+    };
+  }, [loadAll]);
+
+  const handleJoin = async (queueId) => {
+    setActionErr('');
+    setActionMsg('');
+    setBusyQueueId(queueId);
+    try {
+      const { data } = await api.post(
+        `/queues/${queueId}/join`,
+        {},
+        { withCredentials: true }
+      );
+      setActionMsg(`Joined queue! Ticket: ${data.ticket.ticketNumber}`);
+      const socket = getSocket();
+      socket.emit('queue:joinRoom', { queueId });
+      const refreshed = await loadAll();
+      setQueues(refreshed.queues);
+      setTickets(refreshed.tickets);
+    } catch (err) {
+      setActionErr(err.response?.data?.message || 'Unable to join queue.');
+    } finally {
+      setBusyQueueId(null);
+    }
+  };
+
+  const handleCancelTicket = async (ticketId) => {
+    setActionErr('');
+    setActionMsg('');
+    setBusyTicketId(ticketId);
+    try {
+      await api.patch(`/queues/tickets/${ticketId}/cancel`, {}, { withCredentials: true });
+      setActionMsg('Ticket cancelled.');
+      const refreshed = await loadAll();
+      setQueues(refreshed.queues);
+      setTickets(refreshed.tickets);
+    } catch (err) {
+      setActionErr(err.response?.data?.message || 'Unable to cancel ticket.');
+    } finally {
+      setBusyTicketId(null);
+    }
+  };
+
+  const activeTickets = tickets.filter((t) =>
+    ['WAITING', 'CALLED', 'SERVING'].includes(t.status)
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <AppHeader />
+
+      <main className="mx-auto max-w-6xl px-6 py-10">
+        <div className="mb-8">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Virtual Queues
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Join an active queue and track your live position in real time.
+          </p>
+        </div>
+
+        {actionMsg && (
+          <div className="mb-5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{actionMsg}</span>
+          </div>
+        )}
+
+        {actionErr && (
+          <div className="mb-5 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{actionErr}</span>
+          </div>
+        )}
+
+        {loading && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-8 text-sm text-slate-600">
+            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+            Loading queues...
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+            <AlertCircle className="h-5 w-5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {!loading && !error && (
+          <div className="space-y-10">
+            <section>
+              <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold text-slate-900">
+                <Ticket className="h-5 w-5 text-indigo-600" />
+                My Active Tickets
+              </h2>
+
+              {activeTickets.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+                  You have no active queue tickets right now.
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {activeTickets.map((t) => {
+                    const tid = t._id || t.id;
+                    return (
+                      <div
+                        key={tid}
+                        className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-xs"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+                              {t.business?.businessName} &middot; {t.branch?.branchName}
+                            </span>
+                            <h3 className="mt-1 text-xl font-bold text-slate-900">
+                              {t.ticketNumber}
+                            </h3>
+                            <p className="text-xs text-slate-500">{t.queue?.name}</p>
+                          </div>
+                          <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
+                            {t.status}
+                          </span>
+                        </div>
+
+                        {t.status === 'WAITING' && (
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-sm">
+                            <div className="flex items-center gap-4 text-slate-700">
+                              <span>
+                                Position: <strong>#{t.position ?? '-'}</strong>
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="h-4 w-4 text-slate-400" />
+                                ~{t.estimatedWaitMinutes ?? 0} min
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busyTicketId === tid}
+                              onClick={() => handleCancelTicket(tid)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold text-slate-900">
+                <ListOrdered className="h-5 w-5 text-indigo-600" />
+                Available Queues
+              </h2>
+
+              {queues.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+                  No active queues available right now.
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {queues.map((q) => {
+                    const qid = q._id || q.id;
+                    return (
+                      <div
+                        key={qid}
+                        className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+                      >
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+                            {q.business?.businessName}
+                          </p>
+                          <h3 className="mt-1 text-base font-semibold text-slate-900">
+                            {q.name}
+                          </h3>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {q.branch?.branchName} ({q.branch?.city})
+                          </p>
+                          <div className="mt-3 flex items-center gap-4 text-xs text-slate-600">
+                            <span>
+                              Waiting: <strong>{q.waitingCount}</strong>
+                            </span>
+                            <span>
+                              Est. wait: <strong>{q.estimatedWaitMinutes} min</strong>
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busyQueueId === qid}
+                          onClick={() => handleJoin(qid)}
+                          className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                        >
+                          {busyQueueId === qid && <Loader2 className="h-4 w-4 animate-spin" />}
+                          Join Queue
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

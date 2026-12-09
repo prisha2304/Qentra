@@ -1,0 +1,172 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, Calendar, CheckCircle2, Loader2 } from 'lucide-react';
+import api from '../api/axios';
+import AppHeader from '../components/AppHeader';
+
+const STATUS_OPTIONS = ['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW'];
+
+export default function ManageAppointmentsPage() {
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [appointments, setAppointments] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busyId, setBusyId] = useState(null);
+
+  const loadAppointments = useCallback(async (filter) => {
+    const query = filter === 'ALL' ? '' : `?status=${filter}`;
+    const { data } = await api.get(`/appointments/manage${query}`, {
+      withCredentials: true,
+    });
+    return data.appointments || [];
+  }, []);
+
+  useEffect(() => {
+    let ignore = false;
+    loadAppointments(statusFilter)
+      .then((list) => {
+        if (!ignore) setAppointments(list);
+      })
+      .catch((err) => {
+        if (!ignore) {
+          setError(err.response?.data?.message || 'Failed to load appointments.');
+        }
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [statusFilter, loadAppointments]);
+
+  const handleStatusUpdate = async (apptId, status) => {
+    setError('');
+    setMsg('');
+    setBusyId(apptId);
+    try {
+      await api.patch(
+        `/appointments/${apptId}/status`,
+        { status },
+        { withCredentials: true }
+      );
+      setMsg(`Appointment marked as ${status}.`);
+      const list = await loadAppointments(statusFilter);
+      setAppointments(list);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to update status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <AppHeader />
+
+      <main className="mx-auto max-w-6xl px-6 py-10">
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Appointment Management
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">
+              View scheduled bookings and update appointment statuses.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
+            {STATUS_OPTIONS.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setStatusFilter(s);
+                }}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  statusFilter === s
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {msg && (
+          <div className="mb-5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{msg}</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="mb-5 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-8 text-sm text-slate-600">
+            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+            Loading appointments...
+          </div>
+        ) : appointments.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+            <Calendar className="mx-auto h-10 w-10 text-indigo-500" />
+            <p className="mt-3 text-sm text-slate-600">
+              No appointments found for <strong>{statusFilter}</strong>.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {appointments.map((appt) => {
+              const aid = appt._id || appt.id;
+              return (
+                <div
+                  key={aid}
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h2 className="text-base font-semibold text-slate-900">
+                        {appt.service?.serviceName}
+                      </h2>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                        {appt.status}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {appt.branch?.branchName} &middot; {new Date(appt.startTime).toUTCString()}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Customer: <strong>{appt.customer?.name}</strong> ({appt.customer?.email})
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {['CONFIRMED', 'COMPLETED', 'NO_SHOW', 'CANCELLED'].map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={busyId === aid || appt.status === st}
+                        onClick={() => handleStatusUpdate(aid, st)}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
