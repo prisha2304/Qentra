@@ -59,6 +59,18 @@ const appointmentSchema = new mongoose.Schema(
       default: '',
       maxlength: 500,
     },
+    reminderSentAt: {
+      type: Date,
+      default: null,
+    },
+    isOverdue: {
+      type: Boolean,
+      default: false,
+    },
+    idempotencyKey: {
+      type: String,
+      default: null,
+    },
     isDemo: {
       type: Boolean,
       default: false,
@@ -78,6 +90,14 @@ const appointmentSchema = new mongoose.Schema(
 appointmentSchema.index({ business: 1, branch: 1, service: 1, startTime: 1, endTime: 1 });
 appointmentSchema.index({ customer: 1, startTime: -1 });
 appointmentSchema.index({ business: 1, startTime: 1 });
+appointmentSchema.index({ staffMember: 1, status: 1, startTime: 1 });
+appointmentSchema.index(
+  { customer: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string' } },
+  }
+);
 appointmentSchema.index(
   { branch: 1, service: 1, startTime: 1 },
   {

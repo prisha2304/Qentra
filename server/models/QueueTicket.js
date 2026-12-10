@@ -79,6 +79,25 @@ const queueTicketSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    estimatedCompletionAt: {
+      type: Date,
+      default: null,
+    },
+    priority: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 1,
+    },
+    transferredFromQueue: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Queue',
+      default: null,
+    },
+    idempotencyKey: {
+      type: String,
+      default: null,
+    },
     isDemo: {
       type: Boolean,
       default: false,
@@ -96,8 +115,15 @@ const queueTicketSchema = new mongoose.Schema(
 );
 
 queueTicketSchema.index({ queue: 1, ticketNumber: 1 }, { unique: true });
-queueTicketSchema.index({ queue: 1, status: 1, sequenceNumber: 1 });
+queueTicketSchema.index({ queue: 1, status: 1, priority: -1, sequenceNumber: 1 });
 queueTicketSchema.index({ customer: 1, status: 1, joinedAt: -1 });
+queueTicketSchema.index(
+  { queue: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string' } },
+  }
+);
 queueTicketSchema.index(
   { queue: 1, customer: 1 },
   {

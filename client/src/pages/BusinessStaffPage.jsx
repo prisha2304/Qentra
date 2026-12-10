@@ -254,18 +254,26 @@ export default function BusinessStaffPage() {
               </div>
 
               {isApproved && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowInvite((prev) => !prev);
-                    setEditingMember(null);
-                    setFormError('');
-                  }}
-                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700"
-                >
-                  <PlusCircle className="h-4 w-4" />
-                  Invite Staff
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to={`/businesses/${businessId}/staff/schedule`}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Schedules &amp; Workload
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowInvite((prev) => !prev);
+                      setEditingMember(null);
+                      setFormError('');
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700"
+                  >
+                    <PlusCircle className="h-4 w-4" />
+                    Invite Staff
+                  </button>
+                </div>
               )}
             </div>
 

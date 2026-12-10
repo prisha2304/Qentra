@@ -12,6 +12,23 @@ export const STAFF_STATUSES = {
   DEACTIVATED: 'DEACTIVATED',
 };
 
+const staffDaySchema = new mongoose.Schema(
+  {
+    isWorking: { type: Boolean, default: true },
+    startTime: { type: String, default: '09:00' },
+    endTime: { type: String, default: '18:00' },
+  },
+  { _id: false }
+);
+
+const staffLeaveSchema = new mongoose.Schema(
+  {
+    date: { type: String, required: true },
+    reason: { type: String, trim: true, default: '', maxlength: 200 },
+  },
+  { _id: false }
+);
+
 const staffMembershipSchema = new mongoose.Schema(
   {
     business: {
@@ -62,6 +79,19 @@ const staffMembershipSchema = new mongoose.Schema(
         ref: 'Branch',
       },
     ],
+    workingHours: {
+      monday: { type: staffDaySchema, default: () => ({}) },
+      tuesday: { type: staffDaySchema, default: () => ({}) },
+      wednesday: { type: staffDaySchema, default: () => ({}) },
+      thursday: { type: staffDaySchema, default: () => ({}) },
+      friday: { type: staffDaySchema, default: () => ({}) },
+      saturday: { type: staffDaySchema, default: () => ({}) },
+      sunday: { type: staffDaySchema, default: () => ({}) },
+    },
+    leaveDates: {
+      type: [staffLeaveSchema],
+      default: [],
+    },
     status: {
       type: String,
       enum: Object.values(STAFF_STATUSES),

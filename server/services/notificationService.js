@@ -37,6 +37,7 @@ export const createNotification = async ({
   title,
   message,
   metadata = {},
+  dedupeKey = null,
 }) => {
   if (!recipient) return null;
 
@@ -48,13 +49,22 @@ export const createNotification = async ({
     }
   }
 
-  const notification = await Notification.create({
-    recipient,
-    type,
-    title,
-    message,
-    metadata,
-  });
+  let notification;
+  try {
+    notification = await Notification.create({
+      recipient,
+      type,
+      title,
+      message,
+      metadata,
+      dedupeKey,
+    });
+  } catch (err) {
+    if (err.code === 11000 && dedupeKey) {
+      return null;
+    }
+    throw err;
+  }
 
   const io = getIO();
   if (io) {

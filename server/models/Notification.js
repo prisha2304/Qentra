@@ -8,6 +8,8 @@ export const NOTIFICATION_TYPES = {
   APPOINTMENT_RESCHEDULED: 'APPOINTMENT_RESCHEDULED',
   APPOINTMENT_CANCELLED: 'APPOINTMENT_CANCELLED',
   APPOINTMENT_STATUS_CHANGED: 'APPOINTMENT_STATUS_CHANGED',
+  APPOINTMENT_REMINDER: 'APPOINTMENT_REMINDER',
+  QUEUE_REMINDER: 'QUEUE_REMINDER',
   STAFF_INVITATION_RECEIVED: 'STAFF_INVITATION_RECEIVED',
 };
 
@@ -47,6 +49,10 @@ const notificationSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    dedupeKey: {
+      type: String,
+      default: null,
+    },
     isDemo: {
       type: Boolean,
       default: false,
@@ -65,6 +71,13 @@ const notificationSchema = new mongoose.Schema(
 
 notificationSchema.index({ recipient: 1, isRead: 1, createdAt: -1 });
 notificationSchema.index({ recipient: 1, createdAt: -1 });
+notificationSchema.index(
+  { recipient: 1, dedupeKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { dedupeKey: { $type: 'string' } },
+  }
+);
 
 const Notification = mongoose.model('Notification', notificationSchema);
 

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+import Appointment, { APPOINTMENT_STATUSES } from '../models/Appointment.js';
 import Branch from '../models/Branch.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import StaffMembership, { STAFF_ROLES, STAFF_STATUSES } from '../models/StaffMembership.js';
@@ -447,5 +448,165 @@ export const getMyStaffAssignments = asyncHandler(async (req, res) => {
   return res.status(200).json({
     status: 'success',
     assignments: assignments.map(formatStaffMembership),
+  });
+});
+
+/**
+ * PATCH /api/businesses/:businessId/staff/:staffId/schedule
+ * Update a staff member's working hours and leave dates.
+ */
+export const updateStaffSchedule = asyncHandler(async (req, res) => {
+  const { businessId, staffId } = req.params;
+  await findOwnedBusiness(businessId, req.user.id, res, { requireApproved: true });
+
+  if (!mongoose.isValidObjectId(staffId)) {
+    res.status(400);
+    throw new Error('Invalid staff membership ID');
+  }
+
+  const membership = await StaffMembership.findOne({
+    _id: staffId,
+    business: businessId,
+  });
+  if (!membership) {
+    res.status(404);
+    throw new Error('Staff membership not found');
+  }
+
+  if (req.body.workingHours && typeof req.body.workingHours === 'object') {
+    membership.workingHours = {
+      ...(membership.workingHours?.toObject?.() || membership.workingHours || {}),
+      ...req.body.workingHours,
+    };
+  }
+
+  if (Array.isArray(req.body.leaveDates)) {
+    membership.leaveDates = req.body.leaveDates
+      .filter((l) => l && /^\d{4}-\d{2}-\d{2}$/.test(String(l.date)))
+      .map((l) => ({
+        date: String(l.date),
+        reason: String(l.reason || '').trim(),
+      }));
+  }
+
+  await membership.save();
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'STAFF_SCHEDULE_UPDATED',
+    entityType: 'StaffMembership',
+    entityId: membership._id,
+    business: businessId,
+    metadata: { staffEmail: membership.email },
+  });
+
+  return res.status(200).json({
+    status: 'success',
+    message: 'Staff schedule updated',
+    staff: formatStaffMembership(membership),
+  });
+});
+
+/**
+ * GET /api/businesses/:businessId/staff/workload
+ * Return workload overview for active staff members in a business.
+ */
+export const getBusinessStaffWorkload = asyncHandler(async (req, res) => {
+  const { businessId } = req.params;
+  await findOwnedBusiness(businessId, req.user.id, res);
+
+  const staff = await StaffMembership.find({
+    business: businessId,
+    status: STAFF_STATUSES.ACTIVE,
+    user: { $ne: null },
+  })
+    .populate('user', 'name email')
+    .populate('assignedBranches', 'branchName city');
+
+  const staffUserIds = staff.map((s) => s.user._id);
+  const now = new Date();
+
+  const appointments = await Appointment.find({
+    business: businessId,
+    staffMember: { $in: staffUserIds },
+  }).select('staffMember status startTime');
+
+  const statsMap = new Map();
+  for (const a of appointments) {
+    const uid = a.staffMember.toString();
+    const entry = statsMap.get(uid) || {
+      total: 0,
+      upcoming: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+    entry.total += 1;
+    if (a.status === APPOINTMENT_STATUSES.COMPLETED) entry.completed += 1;
+    if (a.status === APPOINTMENT_STATUSES.CANCELLED) entry.cancelled += 1;
+    if (
+      a.startTime >= now &&
+      [APPOINTMENT_STATUSES.CONFIRMED, APPOINTMENT_STATUSES.PENDING].includes(a.status)
+    ) {
+      entry.upcoming += 1;
+    }
+    statsMap.set(uid, entry);
+  }
+
+  return res.status(200).json({
+    status: 'success',
+    workload: staff.map((s) => ({
+      staffId: s._id,
+      userId: s.user._id,
+      name: s.user.name,
+      email: s.user.email,
+      staffRole: s.staffRole,
+      assignedBranches: s.assignedBranches,
+      workingHours: s.workingHours,
+      leaveDates: s.leaveDates,
+      appointments: statsMap.get(s.user._id.toString()) || {
+        total: 0,
+        upcoming: 0,
+        completed: 0,
+        cancelled: 0,
+      },
+    })),
+  });
+});
+
+/**
+ * GET /api/staff/my-schedule
+ * Authenticated staff member views their own working hours, leave, and upcoming appointments.
+ */
+export const getMyStaffSchedule = asyncHandler(async (req, res) => {
+  const assignments = await StaffMembership.find({
+    user: req.user.id,
+    status: STAFF_STATUSES.ACTIVE,
+  })
+    .populate('business', 'businessName timezone')
+    .populate('assignedBranches', 'branchName city');
+
+  const upcomingAppointments = await Appointment.find({
+    staffMember: req.user.id,
+    startTime: { $gte: new Date() },
+    status: { $in: [APPOINTMENT_STATUSES.CONFIRMED, APPOINTMENT_STATUSES.PENDING] },
+  })
+    .populate('branch', 'branchName')
+    .populate('service', 'serviceName durationMinutes')
+    .populate('customer', 'name')
+    .sort({ startTime: 1 })
+    .limit(30);
+
+  return res.status(200).json({
+    status: 'success',
+    assignments: assignments.map((a) => ({
+      id: a._id,
+      business: a.business,
+      staffRole: a.staffRole,
+      assignedBranches: a.assignedBranches,
+      workingHours: a.workingHours,
+      leaveDates: a.leaveDates,
+    })),
+    upcomingAppointments,
   });
 });

@@ -118,6 +118,12 @@ export default function AppHeader() {
 
             {user?.role === 'BUSINESS_STAFF' && (
               <>
+                <NavLink to="/staff/schedule" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="h-4 w-4" />
+                    My Schedule
+                  </span>
+                </NavLink>
                 <NavLink to="/manage/queues" className={navLinkClass}>
                   <span className="inline-flex items-center gap-1.5">
                     <ListOrdered className="h-4 w-4" />

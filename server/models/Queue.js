@@ -37,6 +37,26 @@ const queueSchema = new mongoose.Schema(
       min: [1, 'Average service duration must be at least 1 minute'],
       max: [240, 'Average service duration cannot exceed 240 minutes'],
     },
+    maxActiveTickets: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 1000,
+    },
+    isPaused: {
+      type: Boolean,
+      default: false,
+    },
+    priorityEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    staleExpiryMinutes: {
+      type: Number,
+      default: 180,
+      min: 15,
+      max: 1440,
+    },
     nextSequence: {
       type: Number,
       default: 0,

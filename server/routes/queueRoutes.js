@@ -7,9 +7,12 @@ import {
   getAvailableQueues,
   getManagedQueues,
   getMyTickets,
+  getQueuePerformance,
   getQueueTickets,
   getTicketDetails,
   joinQueue,
+  transferTicket,
+  updateQueueSettings,
   updateTicketStatus,
 } from '../controllers/queueController.js';
 import { authorizeRoles, protect } from '../middleware/authMiddleware.js';
@@ -41,6 +44,21 @@ router.get(
   '/:queueId/tickets',
   authorizeRoles(USER_ROLES.BUSINESS_OWNER, USER_ROLES.BUSINESS_STAFF),
   getQueueTickets
+);
+router.get(
+  '/:queueId/performance',
+  authorizeRoles(USER_ROLES.BUSINESS_OWNER, USER_ROLES.BUSINESS_STAFF),
+  getQueuePerformance
+);
+router.patch(
+  '/:queueId/settings',
+  authorizeRoles(USER_ROLES.BUSINESS_OWNER, USER_ROLES.BUSINESS_STAFF),
+  updateQueueSettings
+);
+router.post(
+  '/:queueId/tickets/:ticketId/transfer',
+  authorizeRoles(USER_ROLES.BUSINESS_OWNER, USER_ROLES.BUSINESS_STAFF),
+  transferTicket
 );
 router.post(
   '/:queueId/walk-in',

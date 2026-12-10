@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRightLeft,
   CheckCircle2,
   ListOrdered,
   Loader2,
   Megaphone,
+  PauseCircle,
+  PlayCircle,
   PlusCircle,
   UserPlus,
 } from 'lucide-react';
@@ -34,6 +37,9 @@ export default function ManageQueuesPage() {
     averageServiceMinutes: '15',
   });
   const [walkInName, setWalkInName] = useState('');
+  const [walkInPriority, setWalkInPriority] = useState(0);
+  const [transferringId, setTransferringId] = useState(null);
+  const [transferTargetId, setTransferTargetId] = useState('');
   const [busy, setBusy] = useState(false);
 
   const fetchTickets = useCallback(async (queueId) => {
@@ -230,14 +236,80 @@ export default function ManageQueuesPage() {
     try {
       const { data } = await api.post(
         `/queues/${selectedQueueId}/walk-in`,
-        { walkInName: walkInName.trim() || 'Walk-in Guest' },
+        {
+          walkInName: walkInName.trim() || 'Walk-in Guest',
+          priority: Number(walkInPriority),
+        },
         { withCredentials: true }
       );
       setActionMsg(`Issued walk-in ticket ${data.ticket.ticketNumber}.`);
       setWalkInName('');
+      setWalkInPriority(0);
       await loadTickets(selectedQueueId);
     } catch (err) {
       setActionErr(err.response?.data?.message || 'Failed to add walk-in.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedQueue = queues.find((q) => (q._id || q.id) === selectedQueueId);
+
+  const handleTogglePause = async () => {
+    if (!selectedQueue) return;
+    setActionErr('');
+    setActionMsg('');
+    setBusy(true);
+    try {
+      const { data } = await api.patch(
+        `/queues/${selectedQueueId}/settings`,
+        { isPaused: !selectedQueue.isPaused },
+        { withCredentials: true }
+      );
+      setActionMsg(data.queue.isPaused ? 'Queue paused.' : 'Queue resumed.');
+      await loadInitial();
+    } catch (err) {
+      setActionErr(err.response?.data?.message || 'Failed to update queue.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateQueueIntelligence = async (patch) => {
+    if (!selectedQueue) return;
+    setActionErr('');
+    setActionMsg('');
+    setBusy(true);
+    try {
+      await api.patch(`/queues/${selectedQueueId}/settings`, patch, {
+        withCredentials: true,
+      });
+      setActionMsg('Queue settings updated.');
+      await loadInitial();
+    } catch (err) {
+      setActionErr(err.response?.data?.message || 'Failed to update queue settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTransferTicket = async (ticketId) => {
+    if (!transferTargetId) return;
+    setActionErr('');
+    setActionMsg('');
+    setBusy(true);
+    try {
+      const { data } = await api.post(
+        `/queues/${selectedQueueId}/tickets/${ticketId}/transfer`,
+        { targetQueueId: transferTargetId },
+        { withCredentials: true }
+      );
+      setActionMsg(data.message);
+      setTransferringId(null);
+      setTransferTargetId('');
+      await loadTickets(selectedQueueId);
+    } catch (err) {
+      setActionErr(err.response?.data?.message || 'Failed to transfer ticket.');
     } finally {
       setBusy(false);
     }
@@ -431,15 +503,64 @@ export default function ManageQueuesPage() {
                     const qid = q._id || q.id;
                     return (
                       <option key={qid} value={qid}>
-                        {q.name} — {q.branch?.branchName} ({q.waitingCount} waiting)
+                        {q.name} — {q.branch?.branchName} ({q.waitingCount} waiting · {q.loadIndicator || 'LOW'})
                       </option>
                     );
                   })}
                 </select>
+                {selectedQueue && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                        selectedQueue.loadIndicator === 'HIGH'
+                          ? 'bg-rose-50 text-rose-700'
+                          : selectedQueue.loadIndicator === 'MODERATE'
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'bg-emerald-50 text-emerald-700'
+                      }`}
+                    >
+                      Load: {selectedQueue.loadIndicator || 'LOW'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleTogglePause}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      {selectedQueue.isPaused ? (
+                        <>
+                          <PlayCircle className="h-3.5 w-3.5 text-emerald-600" />
+                          Resume
+                        </>
+                      ) : (
+                        <>
+                          <PauseCircle className="h-3.5 w-3.5 text-amber-600" />
+                          Pause
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        handleUpdateQueueIntelligence({
+                          priorityEnabled: !selectedQueue.priorityEnabled,
+                        })
+                      }
+                      className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                        selectedQueue.priorityEnabled
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Priority: {selectedQueue.priorityEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <form onSubmit={handleWalkIn} className="flex items-center gap-2">
+                <form onSubmit={handleWalkIn} className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
                     value={walkInName}
@@ -447,6 +568,16 @@ export default function ManageQueuesPage() {
                     placeholder="Walk-in guest name"
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
+                  {selectedQueue?.priorityEnabled && (
+                    <select
+                      value={walkInPriority}
+                      onChange={(e) => setWalkInPriority(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium"
+                    >
+                      <option value={0}>Normal</option>
+                      <option value={1}>Priority</option>
+                    </select>
+                  )}
                   <button
                     type="submit"
                     disabled={busy}
@@ -532,6 +663,21 @@ export default function ManageQueuesPage() {
                             >
                               No-Show
                             </button>
+                            {t.status === 'WAITING' && queues.length > 1 && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setTransferringId(transferringId === tid ? null : tid);
+                                  const other = queues.find((q) => (q._id || q.id) !== selectedQueueId);
+                                  setTransferTargetId(other?._id || other?.id || '');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <ArrowRightLeft className="h-3.5 w-3.5" />
+                                Transfer
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={busy}
@@ -539,6 +685,31 @@ export default function ManageQueuesPage() {
                               className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                             >
                               Cancel
+                            </button>
+                          </div>
+                        )}
+                        {transferringId === tid && (
+                          <div className="mt-2 flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+                            <select
+                              value={transferTargetId}
+                              onChange={(e) => setTransferTargetId(e.target.value)}
+                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                            >
+                              {queues
+                                .filter((q) => (q._id || q.id) !== selectedQueueId)
+                                .map((q) => (
+                                  <option key={q._id || q.id} value={q._id || q.id}>
+                                    {q.name} ({q.branch?.branchName})
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={busy || !transferTargetId}
+                              onClick={() => handleTransferTicket(tid)}
+                              className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white"
+                            >
+                              Confirm Transfer
                             </button>
                           </div>
                         )}

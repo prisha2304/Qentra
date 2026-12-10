@@ -17,8 +17,11 @@ import auditRoutes from './routes/auditRoutes.js';
 import publicRoutes from './routes/publicRoutes.js';
 import analyticsRoutes from './routes/analyticsRoutes.js';
 import reviewRoutes from './routes/reviewRoutes.js';
+import customerRoutes from './routes/customerRoutes.js';
+import automationRoutes from './routes/automationRoutes.js';
 import { notFound, errorHandler } from './middleware/errorMiddleware.js';
 import { initSocket } from './socket/socketHandler.js';
+import { startAutomationScheduler } from './services/automationService.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -47,6 +50,8 @@ app.use('/api/audit-logs', auditRoutes);
 app.use('/api/public', publicRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/reviews', reviewRoutes);
+app.use('/api/customer', customerRoutes);
+app.use('/api/automation', automationRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
@@ -56,6 +61,7 @@ initSocket(httpServer, CLIENT_URL);
 
 const startServer = async () => {
   await connectDB();
+  startAutomationScheduler();
   httpServer.listen(PORT, () => {
     console.log(
       `Qentra server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`

@@ -92,7 +92,7 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
 
   const [tickets, ticketsTodayCount, appointments, branches, services] = await Promise.all([
     QueueTicket.find(ticketMatch).select(
-      'branch service status joinedAt calledAt completedAt'
+      'branch service customer status joinedAt calledAt completedAt'
     ),
     QueueTicket.countDocuments({
       ...ticketMatch,
@@ -100,7 +100,7 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
     }),
     Appointment.find(apptMatch)
       .populate('staffMember', 'name email')
-      .select('branch service staffMember status startTime endTime'),
+      .select('branch service customer staffMember status startTime endTime'),
     Branch.find({ business: businessId }).select('branchName city isActive'),
     Service.find({ business: businessId }).select('serviceName durationMinutes price isActive'),
   ]);
@@ -114,6 +114,13 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
   let waitSamples = 0;
   let totalServiceMs = 0;
   let serviceSamples = 0;
+  const hourlyTraffic = Array.from({ length: 24 }, (_, h) => ({
+    hourUtc: `${String(h).padStart(2, '0')}:00`,
+    count: 0,
+  }));
+  const waitTrendMap = new Map();
+  const serviceActualMap = new Map();
+  const customerVisitCounts = new Map();
 
   for (const t of tickets) {
     if (t.status === TICKET_STATUSES.COMPLETED) servedCount += 1;
@@ -121,13 +128,36 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
     else if (t.status === TICKET_STATUSES.CANCELLED) cancelledTickets += 1;
     else if (t.status === TICKET_STATUSES.NO_SHOW) noShowTickets += 1;
 
+    if (t.joinedAt) {
+      hourlyTraffic[t.joinedAt.getUTCHours()].count += 1;
+    }
+
+    if (t.customer) {
+      const cid = t.customer.toString();
+      customerVisitCounts.set(cid, (customerVisitCounts.get(cid) || 0) + 1);
+    }
+
     if (t.calledAt && t.joinedAt && t.calledAt >= t.joinedAt) {
+      const waitMin = (t.calledAt.getTime() - t.joinedAt.getTime()) / 60000;
       totalWaitMs += t.calledAt.getTime() - t.joinedAt.getTime();
       waitSamples += 1;
+      const wKey = formatTrendKey(t.joinedAt, granularity);
+      const prevW = waitTrendMap.get(wKey) || { sum: 0, count: 0 };
+      prevW.sum += waitMin;
+      prevW.count += 1;
+      waitTrendMap.set(wKey, prevW);
     }
     if (t.completedAt && t.calledAt && t.completedAt >= t.calledAt) {
+      const svcMin = (t.completedAt.getTime() - t.calledAt.getTime()) / 60000;
       totalServiceMs += t.completedAt.getTime() - t.calledAt.getTime();
       serviceSamples += 1;
+      if (t.service) {
+        const sid = t.service.toString();
+        const prevS = serviceActualMap.get(sid) || { sum: 0, count: 0 };
+        prevS.sum += svcMin;
+        prevS.count += 1;
+        serviceActualMap.set(sid, prevS);
+      }
     }
   }
 
@@ -160,6 +190,10 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
     const hourKey = `${String(a.startTime.getUTCHours()).padStart(2, '0')}:00`;
     hourMap.set(hourKey, (hourMap.get(hourKey) || 0) + 1);
 
+    if (a.customer) {
+      const cid = a.customer.toString();
+      customerVisitCounts.set(cid, (customerVisitCounts.get(cid) || 0) + 1);
+    }
     if (a.service) {
       const sid = a.service.toString();
       serviceApptMap.set(sid, (serviceApptMap.get(sid) || 0) + 1);
@@ -224,6 +258,37 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
     };
   });
 
+  const avgWaitTrends = Array.from(waitTrendMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([period, v]) => ({
+      period,
+      avgWaitMinutes: Math.round(v.sum / v.count),
+    }));
+
+  const serviceDurationComparisons = services.map((s) => {
+    const actual = serviceActualMap.get(s._id.toString());
+    return {
+      serviceId: s._id.toString(),
+      serviceName: s.serviceName,
+      configuredMinutes: s.durationMinutes,
+      actualAvgMinutes: actual ? Math.round(actual.sum / actual.count) : s.durationMinutes,
+    };
+  });
+
+  const totalUniqueCustomers = customerVisitCounts.size;
+  const repeatCustomerCount = Array.from(customerVisitCounts.values()).filter(
+    (c) => c >= 2
+  ).length;
+  const repeatCustomerPercent =
+    totalUniqueCustomers > 0
+      ? Math.round((repeatCustomerCount / totalUniqueCustomers) * 100)
+      : 0;
+
+  const conversionRatePercent =
+    appointments.length > 0
+      ? Math.round(((completedAppts + confirmedAppts) / appointments.length) * 100)
+      : 0;
+
   return res.status(200).json({
     status: 'success',
     queueAnalytics: {
@@ -236,6 +301,8 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
       avgWaitMinutes,
       avgServiceMinutes,
       throughputPercent: throughputRate,
+      hourlyQueueTraffic: hourlyTraffic,
+      avgWaitTrends,
     },
     appointmentAnalytics: {
       totalAppointments: appointments.length,
@@ -243,9 +310,16 @@ export const getBusinessAnalytics = asyncHandler(async (req, res) => {
       confirmedCount: confirmedAppts,
       cancelledCount: cancelledAppts,
       noShowCount: noShowAppts,
+      conversionRatePercent,
       bookingTrends,
       peakHours,
     },
+    customerRetention: {
+      totalUniqueCustomers,
+      repeatCustomerCount,
+      repeatCustomerPercent,
+    },
+    serviceDurationComparisons,
     branchComparison,
     serviceComparison,
     staffPerformance: Array.from(staffMap.values()),

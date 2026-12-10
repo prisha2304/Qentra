@@ -251,14 +251,16 @@ export default function BusinessAnalyticsPage() {
                 <MetricCard
                   label="Total Appointments"
                   value={analytics.appointmentAnalytics.totalAppointments}
+                  sub={`Conversion: ${analytics.appointmentAnalytics.conversionRatePercent ?? 0}%`}
                 />
                 <MetricCard
-                  label="Confirmed"
-                  value={analytics.appointmentAnalytics.confirmedCount}
+                  label="Repeat Customers"
+                  value={`${analytics.customerRetention?.repeatCustomerPercent ?? 0}%`}
+                  sub={`${analytics.customerRetention?.repeatCustomerCount ?? 0} of ${analytics.customerRetention?.totalUniqueCustomers ?? 0} customers`}
                 />
                 <MetricCard
-                  label="Completed"
-                  value={analytics.appointmentAnalytics.completedCount}
+                  label="Completed / Confirmed"
+                  value={`${analytics.appointmentAnalytics.completedCount} / ${analytics.appointmentAnalytics.confirmedCount}`}
                 />
                 <MetricCard
                   label="Cancelled / No-Show"

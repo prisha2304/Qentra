@@ -240,3 +240,52 @@ export const validateAppointmentWindow = ({
 
   return { endDate, effectiveTz, schedule };
 };
+
+/**
+ * Validate that a staff member is working (not on leave and within workingHours)
+ * during the requested appointment window in the branch's timezone.
+ */
+export const validateStaffAvailability = (
+  staffMembership,
+  startDate,
+  endDate,
+  timeZone,
+  res
+) => {
+  if (!staffMembership) return;
+
+  const startParts = getZonedDateParts(startDate, timeZone);
+  const endParts = getZonedDateParts(endDate, timeZone);
+
+  const onLeave = (staffMembership.leaveDates || []).find(
+    (l) => l.date === startParts.dateStr
+  );
+  if (onLeave) {
+    res.status(400);
+    throw new Error(
+      `Selected staff member is on leave on ${startParts.dateStr}${
+        onLeave.reason ? ` (${onLeave.reason})` : ''
+      }`
+    );
+  }
+
+  const dayRule = staffMembership.workingHours?.[startParts.weekday];
+  if (dayRule) {
+    if (dayRule.isWorking === false) {
+      res.status(400);
+      throw new Error(`Selected staff member does not work on ${startParts.weekday}`);
+    }
+    const staffStart = parseTimeToMinutes(dayRule.startTime || '09:00');
+    const staffEnd = parseTimeToMinutes(dayRule.endTime || '18:00');
+    if (
+      staffStart !== null &&
+      staffEnd !== null &&
+      (startParts.minutesOfDay < staffStart || endParts.minutesOfDay > staffEnd)
+    ) {
+      res.status(400);
+      throw new Error(
+        `Staff member is only available ${dayRule.startTime}–${dayRule.endTime} (${timeZone})`
+      );
+    }
+  }
+};

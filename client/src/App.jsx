@@ -16,6 +16,7 @@ const BusinessReviewsPage = lazy(() => import('./pages/BusinessReviewsPage'));
 const BusinessServicesPage = lazy(() => import('./pages/BusinessServicesPage'));
 const BusinessSettingsPage = lazy(() => import('./pages/BusinessSettingsPage'));
 const BusinessStaffPage = lazy(() => import('./pages/BusinessStaffPage'));
+const BusinessStaffWorkloadPage = lazy(() => import('./pages/BusinessStaffWorkloadPage'));
 const CustomerAppointmentsPage = lazy(() => import('./pages/CustomerAppointmentsPage'));
 const CustomerQueuesPage = lazy(() => import('./pages/CustomerQueuesPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
@@ -30,6 +31,7 @@ const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const PublicBusinessProfilePage = lazy(() => import('./pages/PublicBusinessProfilePage'));
 const RegisterBusinessPage = lazy(() => import('./pages/RegisterBusinessPage'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage'));
+const StaffSchedulePage = lazy(() => import('./pages/StaffSchedulePage'));
 const TicketDetailsPage = lazy(() => import('./pages/TicketDetailsPage'));
 
 function PageFallback() {
@@ -84,7 +86,15 @@ export default function App() {
               />
               <Route path="/businesses/:businessId/services" element={<BusinessServicesPage />} />
               <Route path="/businesses/:businessId/staff" element={<BusinessStaffPage />} />
+              <Route
+                path="/businesses/:businessId/staff/schedule"
+                element={<BusinessStaffWorkloadPage />}
+              />
               <Route path="/businesses/:businessId/reviews" element={<BusinessReviewsPage />} />
+            </Route>
+
+            <Route element={<ProtectedRoute allowedRoles={['BUSINESS_STAFF']} />}>
+              <Route path="/staff/schedule" element={<StaffSchedulePage />} />
             </Route>
 
             <Route element={<ProtectedRoute allowedRoles={['BUSINESS_OWNER', 'BUSINESS_STAFF']} />}>

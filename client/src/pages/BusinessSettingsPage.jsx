@@ -49,6 +49,8 @@ export default function BusinessSettingsPage() {
   const [saveMsg, setSaveMsg] = useState('');
   const [saveErr, setSaveErr] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [automationStatus, setAutomationStatus] = useState(null);
+  const [runningAutomation, setRunningAutomation] = useState(false);
 
   useEffect(() => {
     let ignore = false;
@@ -70,6 +72,12 @@ export default function BusinessSettingsPage() {
       .finally(() => {
         if (!ignore) setLoading(false);
       });
+    api
+      .get(`/automation/business/${businessId}/status`, { withCredentials: true })
+      .then(({ data }) => {
+        if (!ignore) setAutomationStatus(data.automation);
+      })
+      .catch(() => {});
     return () => {
       ignore = true;
     };
@@ -116,6 +124,30 @@ export default function BusinessSettingsPage() {
       setSaveErr(err.response?.data?.message || 'Failed to save settings.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleRunAutomation = async () => {
+    setSaveMsg('');
+    setSaveErr('');
+    setRunningAutomation(true);
+    try {
+      const { data } = await api.post(
+        `/automation/business/${businessId}/run`,
+        {},
+        { withCredentials: true }
+      );
+      setSaveMsg(
+        `Automation ran: ${data.summary.appointmentReminders} reminders, ${data.summary.expiredTickets} expired tickets, ${data.summary.overdueAppointments} overdue flagged.`
+      );
+      const statusRes = await api.get(`/automation/business/${businessId}/status`, {
+        withCredentials: true,
+      });
+      setAutomationStatus(statusRes.data.automation);
+    } catch (err) {
+      setSaveErr(err.response?.data?.message || 'Automation run failed.');
+    } finally {
+      setRunningAutomation(false);
     }
   };
 
@@ -369,6 +401,37 @@ export default function BusinessSettingsPage() {
               </button>
             </div>
           </form>
+        )}
+
+        {!loading && !error && business && (
+          <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Operations Automation
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Auto-expire stale tickets, send 24h appointment reminders, and flag overdue bookings.
+                </p>
+                {automationStatus && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Active Queues: <strong>{automationStatus.activeQueues}</strong> &middot; Pending
+                    Reminders: <strong>{automationStatus.pendingReminders}</strong> &middot; Overdue:{' '}
+                    <strong>{automationStatus.overdueCount}</strong>
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={runningAutomation}
+                onClick={handleRunAutomation}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                {runningAutomation && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Run Automation Cycle
+              </button>
+            </div>
+          </section>
         )}
       </main>
     </div>

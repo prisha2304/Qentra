@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   acceptInvitation,
   getMyStaffAssignments,
+  getMyStaffSchedule,
   previewInvitation,
 } from '../controllers/staffController.js';
 import { authorizeRoles, protect } from '../middleware/authMiddleware.js';
@@ -16,6 +17,12 @@ router.get(
   protect,
   authorizeRoles(USER_ROLES.BUSINESS_STAFF),
   getMyStaffAssignments
+);
+router.get(
+  '/my-schedule',
+  protect,
+  authorizeRoles(USER_ROLES.BUSINESS_STAFF),
+  getMyStaffSchedule
 );
 
 export default router;

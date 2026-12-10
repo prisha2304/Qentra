@@ -17,8 +17,25 @@ import {
   parseTimeToMinutes,
   resolveEffectiveSchedule,
   validateAppointmentWindow,
+  validateStaffAvailability,
   zonedLocalToUtc,
 } from '../utils/scheduling.js';
+
+const VALID_APPOINTMENT_TRANSITIONS = {
+  [APPOINTMENT_STATUSES.PENDING]: [
+    APPOINTMENT_STATUSES.CONFIRMED,
+    APPOINTMENT_STATUSES.CANCELLED,
+    APPOINTMENT_STATUSES.NO_SHOW,
+  ],
+  [APPOINTMENT_STATUSES.CONFIRMED]: [
+    APPOINTMENT_STATUSES.COMPLETED,
+    APPOINTMENT_STATUSES.CANCELLED,
+    APPOINTMENT_STATUSES.NO_SHOW,
+  ],
+  [APPOINTMENT_STATUSES.COMPLETED]: [],
+  [APPOINTMENT_STATUSES.CANCELLED]: [],
+  [APPOINTMENT_STATUSES.NO_SHOW]: [],
+};
 
 const ensureNoOverlap = async ({
   branchId,
@@ -266,7 +283,29 @@ export const getAvailableSlots = asyncHandler(async (req, res) => {
  * POST /api/appointments
  */
 export const bookAppointment = asyncHandler(async (req, res) => {
-  const { businessId, branchId, serviceId, staffId = null, startTime, notes = '' } = req.body;
+  const {
+    businessId,
+    branchId,
+    serviceId,
+    staffId = null,
+    startTime,
+    notes = '',
+    idempotencyKey = null,
+  } = req.body;
+
+  if (idempotencyKey) {
+    const existingIdempotent = await Appointment.findOne({
+      customer: req.user.id,
+      idempotencyKey: String(idempotencyKey),
+    });
+    if (existingIdempotent) {
+      return res.status(200).json({
+        status: 'success',
+        message: 'Appointment already booked',
+        appointment: existingIdempotent,
+      });
+    }
+  }
 
   if (!businessId || !branchId || !serviceId || !startTime) {
     res.status(400);
@@ -311,18 +350,19 @@ export const bookAppointment = asyncHandler(async (req, res) => {
   }
 
   let validStaffId = null;
+  let staffMembershipDoc = null;
   if (staffId) {
     if (!mongoose.isValidObjectId(staffId)) {
       res.status(400);
       throw new Error('Invalid staffId');
     }
-    const staffMember = await StaffMembership.findOne({
+    staffMembershipDoc = await StaffMembership.findOne({
       business: business._id,
       user: staffId,
       status: STAFF_STATUSES.ACTIVE,
       assignedBranches: branch._id,
     });
-    if (!staffMember) {
+    if (!staffMembershipDoc) {
       res.status(400);
       throw new Error('Selected staff member is not assigned to this branch');
     }
@@ -330,13 +370,17 @@ export const bookAppointment = asyncHandler(async (req, res) => {
   }
 
   const startDate = new Date(startTime);
-  const { endDate } = validateAppointmentWindow({
+  const { endDate, effectiveTz } = validateAppointmentWindow({
     business,
     branch,
     startDate,
     durationMinutes: service.durationMinutes,
     res,
   });
+
+  if (staffMembershipDoc) {
+    validateStaffAvailability(staffMembershipDoc, startDate, endDate, effectiveTz, res);
+  }
 
   await ensureNoOverlap({
     branchId: branch._id,
@@ -360,6 +404,7 @@ export const bookAppointment = asyncHandler(async (req, res) => {
       endTime: endDate,
       status: APPOINTMENT_STATUSES.CONFIRMED,
       notes: String(notes).trim(),
+      idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
     });
   } catch (err) {
     if (err.code === 11000) {
@@ -691,6 +736,15 @@ export const updateAppointmentStatus = asyncHandler(async (req, res) => {
   });
 
   const previousStatus = appointment.status;
+  if (previousStatus !== nextStatus) {
+    const allowedNext = VALID_APPOINTMENT_TRANSITIONS[previousStatus] || [];
+    if (!allowedNext.includes(nextStatus)) {
+      res.status(400);
+      throw new Error(
+        `Invalid appointment status transition from ${previousStatus} to ${nextStatus}`
+      );
+    }
+  }
   appointment.status = nextStatus;
   await appointment.save();
 

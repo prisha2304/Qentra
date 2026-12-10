@@ -20,6 +20,40 @@ import { getIO } from '../utils/socketRegistry.js';
 const formatTicketNumber = (prefix, seq) =>
   `${prefix || 'Q'}-${String(seq).padStart(3, '0')}`;
 
+const computeQueueLoad = (waitingCount, maxActiveTickets = 0) => {
+  if (maxActiveTickets > 0) {
+    const ratio = waitingCount / maxActiveTickets;
+    if (ratio >= 0.8) return 'HIGH';
+    if (ratio >= 0.4) return 'MODERATE';
+    return 'LOW';
+  }
+  if (waitingCount >= 10) return 'HIGH';
+  if (waitingCount >= 4) return 'MODERATE';
+  return 'LOW';
+};
+
+const VALID_TICKET_TRANSITIONS = {
+  [TICKET_STATUSES.WAITING]: [
+    TICKET_STATUSES.CALLED,
+    TICKET_STATUSES.CANCELLED,
+    TICKET_STATUSES.NO_SHOW,
+  ],
+  [TICKET_STATUSES.CALLED]: [
+    TICKET_STATUSES.SERVING,
+    TICKET_STATUSES.COMPLETED,
+    TICKET_STATUSES.CANCELLED,
+    TICKET_STATUSES.NO_SHOW,
+  ],
+  [TICKET_STATUSES.SERVING]: [
+    TICKET_STATUSES.COMPLETED,
+    TICKET_STATUSES.CANCELLED,
+    TICKET_STATUSES.NO_SHOW,
+  ],
+  [TICKET_STATUSES.COMPLETED]: [],
+  [TICKET_STATUSES.CANCELLED]: [],
+  [TICKET_STATUSES.NO_SHOW]: [],
+};
+
 /**
  * Compute average service duration from recent COMPLETED tickets when >= 3 samples exist,
  * falling back to the queue's configured averageServiceMinutes.
@@ -52,15 +86,21 @@ const computeQueueMetrics = async (queue) => {
     QueueTicket.find({
       queue: queue._id,
       status: TICKET_STATUSES.WAITING,
-    }).sort({ sequenceNumber: 1 }),
+    }).sort({ priority: -1, sequenceNumber: 1 }),
     getEffectiveAvgServiceMinutes(queue),
   ]);
 
-  return waitingTickets.map((ticket, index) => ({
-    ticket,
-    position: index + 1,
-    estimatedWaitMinutes: index * avgMinutes,
-  }));
+  return waitingTickets.map((ticket, index) => {
+    const estimatedWaitMinutes = index * avgMinutes;
+    return {
+      ticket,
+      position: index + 1,
+      estimatedWaitMinutes,
+      estimatedCompletionAt: new Date(
+        Date.now() + (estimatedWaitMinutes + avgMinutes) * 60000
+      ),
+    };
+  });
 };
 
 const emitQueueSnapshot = async (queue) => {
@@ -256,10 +296,14 @@ export const getManagedQueues = asyncHandler(async (req, res) => {
 
   return res.status(200).json({
     status: 'success',
-    queues: queues.map((q) => ({
-      ...q.toJSON(),
-      waitingCount: countMap.get(q._id.toString()) || 0,
-    })),
+    queues: queues.map((q) => {
+      const waitingCount = countMap.get(q._id.toString()) || 0;
+      return {
+        ...q.toJSON(),
+        waitingCount,
+        loadIndicator: computeQueueLoad(waitingCount, q.maxActiveTickets),
+      };
+    }),
   });
 });
 
@@ -308,16 +352,65 @@ export const getAvailableQueues = asyncHandler(async (req, res) => {
       return {
         ...q.toJSON(),
         waitingCount,
+        loadIndicator: computeQueueLoad(waitingCount, q.maxActiveTickets),
         estimatedWaitMinutes: waitingCount * (q.averageServiceMinutes || 15),
       };
     }),
   });
 });
 
-const issueTicketAtomic = async ({ queueId, customerId, walkInName, serviceId, res }) => {
+const issueTicketAtomic = async ({
+  queueId,
+  customerId,
+  walkInName,
+  serviceId,
+  priority = 0,
+  idempotencyKey = null,
+  transferredFromQueue = null,
+  actorUser = null,
+  res,
+}) => {
   if (!mongoose.isValidObjectId(queueId)) {
     res.status(400);
     throw new Error('Invalid queue ID');
+  }
+
+  if (idempotencyKey) {
+    const existingIdempotent = await QueueTicket.findOne({
+      queue: queueId,
+      idempotencyKey: String(idempotencyKey),
+    });
+    if (existingIdempotent) {
+      return { ticket: existingIdempotent, queue: await Queue.findById(queueId), position: 1, deduplicated: true };
+    }
+  }
+
+  const preCheckQueue = await Queue.findById(queueId);
+  if (!preCheckQueue || !preCheckQueue.isActive) {
+    res.status(404);
+    throw new Error('Active queue not found');
+  }
+
+  if (preCheckQueue.isPaused) {
+    res.status(400);
+    throw new Error('This queue is currently paused and not accepting new tickets.');
+  }
+
+  const parsedPriority = Number(priority) === 1 ? 1 : 0;
+  if (parsedPriority === 1 && !preCheckQueue.priorityEnabled) {
+    res.status(403);
+    throw new Error('Priority tickets are not enabled for this queue.');
+  }
+
+  if (preCheckQueue.maxActiveTickets > 0) {
+    const activeCount = await QueueTicket.countDocuments({
+      queue: queueId,
+      status: { $in: ACTIVE_TICKET_STATUSES },
+    });
+    if (activeCount >= preCheckQueue.maxActiveTickets) {
+      res.status(409);
+      throw new Error('Queue has reached maximum active ticket capacity.');
+    }
   }
 
   if (customerId) {
@@ -333,23 +426,30 @@ const issueTicketAtomic = async ({ queueId, customerId, walkInName, serviceId, r
   }
 
   const queue = await Queue.findOneAndUpdate(
-    { _id: queueId, isActive: true },
+    { _id: queueId, isActive: true, isPaused: { $ne: true } },
     { $inc: { nextSequence: 1 } },
     { new: true }
   );
 
   if (!queue) {
     res.status(404);
-    throw new Error('Active queue not found');
+    throw new Error('Active queue not found or paused');
   }
 
-  const waitingAhead = await QueueTicket.countDocuments({
-    queue: queue._id,
-    status: TICKET_STATUSES.WAITING,
-  });
+  const [waitingAhead, avgMinutes] = await Promise.all([
+    QueueTicket.countDocuments({
+      queue: queue._id,
+      status: TICKET_STATUSES.WAITING,
+      ...(parsedPriority === 1 ? { priority: 1 } : {}),
+    }),
+    getEffectiveAvgServiceMinutes(queue),
+  ]);
 
   const ticketNumber = formatTicketNumber(queue.ticketPrefix, queue.nextSequence);
-  const estimatedWaitMinutes = waitingAhead * (queue.averageServiceMinutes || 15);
+  const estimatedWaitMinutes = waitingAhead * avgMinutes;
+  const estimatedCompletionAt = new Date(
+    Date.now() + (estimatedWaitMinutes + avgMinutes) * 60000
+  );
 
   let ticket;
   try {
@@ -364,16 +464,53 @@ const issueTicketAtomic = async ({ queueId, customerId, walkInName, serviceId, r
       sequenceNumber: queue.nextSequence,
       status: TICKET_STATUSES.WAITING,
       estimatedWaitMinutes,
+      estimatedCompletionAt,
+      priority: parsedPriority,
+      transferredFromQueue,
+      idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
     });
   } catch (err) {
     if (err.code === 11000) {
       res.status(409);
-      throw new Error('Duplicate active ticket in this queue');
+      throw new Error('Duplicate active ticket or idempotency key in this queue');
     }
     throw err;
   }
 
   const position = waitingAhead + 1;
+
+  if (parsedPriority === 1 && actorUser) {
+    await recordAuditLog({
+      actor: actorUser.id,
+      actorRole: actorUser.role,
+      action: 'QUEUE_PRIORITY_ASSIGNED',
+      entityType: 'QueueTicket',
+      entityId: ticket._id,
+      business: queue.business,
+      branch: queue.branch,
+      metadata: { ticketNumber, queueId: queue._id.toString() },
+    });
+
+    // Clearly communicate position changes to existing waiting customers
+    const shifted = await QueueTicket.find({
+      queue: queue._id,
+      status: TICKET_STATUSES.WAITING,
+      priority: 0,
+      customer: { $ne: null },
+    })
+      .sort({ sequenceNumber: 1 })
+      .limit(10);
+
+    for (const s of shifted) {
+      await createNotification({
+        recipient: s.customer,
+        type: NOTIFICATION_TYPES.QUEUE_POSITION_CHANGED,
+        title: `Queue position updated (${s.ticketNumber})`,
+        message: `A priority ticket was added in ${queue.name}. Please check your live position.`,
+        metadata: { queueId: queue._id.toString(), ticketId: s._id.toString() },
+      });
+    }
+  }
 
   if (customerId) {
     await createNotification({
@@ -386,6 +523,7 @@ const issueTicketAtomic = async ({ queueId, customerId, walkInName, serviceId, r
         ticketId: ticket._id.toString(),
         ticketNumber,
       },
+      dedupeKey: `ticket-created:${ticket._id}`,
     });
   }
 
@@ -399,9 +537,11 @@ const issueTicketAtomic = async ({ queueId, customerId, walkInName, serviceId, r
  */
 export const joinQueue = asyncHandler(async (req, res) => {
   const { queueId } = req.params;
+  const idempotencyKey = req.body?.idempotencyKey || req.headers['x-idempotency-key'] || null;
   const { ticket, queue, position } = await issueTicketAtomic({
     queueId,
     customerId: req.user.id,
+    idempotencyKey,
     res,
   });
 
@@ -420,7 +560,7 @@ export const joinQueue = asyncHandler(async (req, res) => {
  */
 export const createWalkInTicket = asyncHandler(async (req, res) => {
   const { queueId } = req.params;
-  const { walkInName, serviceId } = req.body;
+  const { walkInName, serviceId, priority = 0, idempotencyKey = null } = req.body;
 
   if (!mongoose.isValidObjectId(queueId)) {
     res.status(400);
@@ -442,6 +582,9 @@ export const createWalkInTicket = asyncHandler(async (req, res) => {
     queueId,
     walkInName: walkInName || 'Walk-in Guest',
     serviceId,
+    priority,
+    idempotencyKey,
+    actorUser: req.user,
     res,
   });
 
@@ -559,7 +702,7 @@ export const callNextTicket = asyncHandler(async (req, res) => {
   const ticket = await QueueTicket.findOneAndUpdate(
     { queue: queueId, status: TICKET_STATUSES.WAITING },
     { $set: { status: TICKET_STATUSES.CALLED, calledAt: new Date() } },
-    { sort: { sequenceNumber: 1 }, new: true }
+    { sort: { priority: -1, sequenceNumber: 1 }, new: true }
   ).populate('customer', 'name email');
 
   if (!ticket) {
@@ -654,13 +797,12 @@ export const updateTicketStatus = asyncHandler(async (req, res) => {
     throw new Error('Ticket not found in this queue');
   }
 
-  if (
-    [TICKET_STATUSES.COMPLETED, TICKET_STATUSES.CANCELLED, TICKET_STATUSES.NO_SHOW].includes(
-      ticket.status
-    )
-  ) {
+  const allowedNext = VALID_TICKET_TRANSITIONS[ticket.status] || [];
+  if (!allowedNext.includes(nextStatus)) {
     res.status(400);
-    throw new Error(`Cannot change status from ${ticket.status}`);
+    throw new Error(
+      `Invalid ticket status transition from ${ticket.status} to ${nextStatus}`
+    );
   }
 
   ticket.status = nextStatus;
@@ -800,6 +942,226 @@ export const getTicketDetails = asyncHandler(async (req, res) => {
       position,
       estimatedWaitMinutes,
       qrCodeDataUrl,
+    },
+  });
+});
+
+/**
+ * PATCH /api/queues/:queueId/settings
+ * Update queue intelligence settings: pause/resume, capacity, priority, stale expiry.
+ */
+export const updateQueueSettings = asyncHandler(async (req, res) => {
+  const { queueId } = req.params;
+  if (!mongoose.isValidObjectId(queueId)) {
+    res.status(400);
+    throw new Error('Invalid queue ID');
+  }
+
+  const queue = await Queue.findById(queueId);
+  if (!queue) {
+    res.status(404);
+    throw new Error('Queue not found');
+  }
+
+  await verifyBusinessAndBranchAccess(queue.business, queue.branch, req.user, res, {
+    requireApproved: true,
+    requiredPermission: 'canManageQueues',
+  });
+
+  if (req.body.isPaused !== undefined) queue.isPaused = Boolean(req.body.isPaused);
+  if (req.body.priorityEnabled !== undefined) {
+    queue.priorityEnabled = Boolean(req.body.priorityEnabled);
+  }
+  if (req.body.maxActiveTickets !== undefined) {
+    const cap = Number(req.body.maxActiveTickets);
+    if (!Number.isInteger(cap) || cap < 0) {
+      res.status(400);
+      throw new Error('maxActiveTickets must be a non-negative integer');
+    }
+    queue.maxActiveTickets = cap;
+  }
+  if (req.body.averageServiceMinutes !== undefined) {
+    const avg = Number(req.body.averageServiceMinutes);
+    if (!Number.isFinite(avg) || avg < 1 || avg > 240) {
+      res.status(400);
+      throw new Error('averageServiceMinutes must be between 1 and 240');
+    }
+    queue.averageServiceMinutes = avg;
+  }
+  if (req.body.staleExpiryMinutes !== undefined) {
+    const exp = Number(req.body.staleExpiryMinutes);
+    if (!Number.isFinite(exp) || exp < 15 || exp > 1440) {
+      res.status(400);
+      throw new Error('staleExpiryMinutes must be between 15 and 1440');
+    }
+    queue.staleExpiryMinutes = exp;
+  }
+
+  await queue.save();
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'QUEUE_SETTINGS_UPDATED',
+    entityType: 'Queue',
+    entityId: queue._id,
+    business: queue.business,
+    branch: queue.branch,
+    metadata: {
+      isPaused: queue.isPaused,
+      maxActiveTickets: queue.maxActiveTickets,
+      priorityEnabled: queue.priorityEnabled,
+    },
+  });
+
+  await emitQueueSnapshot(queue);
+
+  return res.status(200).json({
+    status: 'success',
+    message: 'Queue settings updated',
+    queue,
+  });
+});
+
+/**
+ * POST /api/queues/:queueId/tickets/:ticketId/transfer
+ * Transfer a WAITING ticket to another active queue within the same business.
+ */
+export const transferTicket = asyncHandler(async (req, res) => {
+  const { queueId, ticketId } = req.params;
+  const { targetQueueId } = req.body;
+
+  if (
+    !mongoose.isValidObjectId(queueId) ||
+    !mongoose.isValidObjectId(ticketId) ||
+    !mongoose.isValidObjectId(targetQueueId)
+  ) {
+    res.status(400);
+    throw new Error('Invalid queueId, ticketId, or targetQueueId');
+  }
+
+  if (queueId === targetQueueId) {
+    res.status(400);
+    throw new Error('Target queue must be different from source queue');
+  }
+
+  const [sourceQueue, targetQueue, ticket] = await Promise.all([
+    Queue.findById(queueId),
+    Queue.findById(targetQueueId),
+    QueueTicket.findOne({ _id: ticketId, queue: queueId }),
+  ]);
+
+  if (!sourceQueue || !targetQueue || !targetQueue.isActive) {
+    res.status(404);
+    throw new Error('Source or active target queue not found');
+  }
+
+  if (sourceQueue.business.toString() !== targetQueue.business.toString()) {
+    res.status(403);
+    throw new Error('Cannot transfer tickets across different businesses');
+  }
+
+  await verifyBusinessAndBranchAccess(sourceQueue.business, sourceQueue.branch, req.user, res, {
+    requireApproved: true,
+    requiredPermission: 'canManageQueues',
+  });
+
+  if (!ticket || ticket.status !== TICKET_STATUSES.WAITING) {
+    res.status(400);
+    throw new Error('Only WAITING tickets can be transferred');
+  }
+
+  // Cancel in source queue and issue in target queue atomically
+  ticket.status = TICKET_STATUSES.CANCELLED;
+  ticket.completedAt = new Date();
+  await ticket.save();
+
+  const { ticket: newTicket, position } = await issueTicketAtomic({
+    queueId: targetQueue._id.toString(),
+    customerId: ticket.customer ? ticket.customer.toString() : null,
+    walkInName: ticket.walkInName,
+    serviceId: ticket.service,
+    transferredFromQueue: sourceQueue._id,
+    res,
+  });
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'QUEUE_TICKET_TRANSFERRED',
+    entityType: 'QueueTicket',
+    entityId: newTicket._id,
+    business: sourceQueue.business,
+    branch: targetQueue.branch,
+    metadata: {
+      fromQueue: sourceQueue._id.toString(),
+      toQueue: targetQueue._id.toString(),
+      oldTicketNumber: ticket.ticketNumber,
+      newTicketNumber: newTicket.ticketNumber,
+    },
+  });
+
+  await emitQueueSnapshot(sourceQueue);
+
+  return res.status(200).json({
+    status: 'success',
+    message: `Transferred to ${targetQueue.name} as ${newTicket.ticketNumber}`,
+    ticket: {
+      ...newTicket.toJSON(),
+      position,
+    },
+  });
+});
+
+/**
+ * GET /api/queues/:queueId/performance
+ */
+export const getQueuePerformance = asyncHandler(async (req, res) => {
+  const { queueId } = req.params;
+  if (!mongoose.isValidObjectId(queueId)) {
+    res.status(400);
+    throw new Error('Invalid queue ID');
+  }
+
+  const queue = await Queue.findById(queueId);
+  if (!queue) {
+    res.status(404);
+    throw new Error('Queue not found');
+  }
+
+  await verifyBusinessAndBranchAccess(queue.business, queue.branch, req.user, res);
+
+  const [tickets, effectiveAvgMinutes] = await Promise.all([
+    QueueTicket.find({ queue: queueId }).select('status joinedAt calledAt completedAt'),
+    getEffectiveAvgServiceMinutes(queue),
+  ]);
+
+  let waitingCount = 0;
+  let completedCount = 0;
+  let cancelledCount = 0;
+  let noShowCount = 0;
+
+  for (const t of tickets) {
+    if (t.status === TICKET_STATUSES.WAITING) waitingCount += 1;
+    else if (t.status === TICKET_STATUSES.COMPLETED) completedCount += 1;
+    else if (t.status === TICKET_STATUSES.CANCELLED) cancelledCount += 1;
+    else if (t.status === TICKET_STATUSES.NO_SHOW) noShowCount += 1;
+  }
+
+  return res.status(200).json({
+    status: 'success',
+    performance: {
+      queueId: queue._id,
+      totalTickets: tickets.length,
+      waitingCount,
+      completedCount,
+      cancelledCount,
+      noShowCount,
+      effectiveAvgServiceMinutes: effectiveAvgMinutes,
+      loadIndicator: computeQueueLoad(waitingCount, queue.maxActiveTickets),
+      isPaused: queue.isPaused,
+      maxActiveTickets: queue.maxActiveTickets,
+      priorityEnabled: queue.priorityEnabled,
     },
   });
 });

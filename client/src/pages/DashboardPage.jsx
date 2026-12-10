@@ -38,6 +38,7 @@ function StatCard({ label, value, Icon }) {
 export default function DashboardPage() {
   const { user } = useAuth();
   const [summary, setSummary] = useState(null);
+  const [insights, setInsights] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -51,10 +52,18 @@ export default function DashboardPage() {
       .finally(() => {
         if (!ignore) setLoading(false);
       });
+    if (user?.role === 'CUSTOMER') {
+      api
+        .get('/customer/insights', { withCredentials: true })
+        .then(({ data }) => {
+          if (!ignore) setInsights(data);
+        })
+        .catch(() => {});
+    }
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [user?.role]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -201,6 +210,43 @@ export default function DashboardPage() {
                 )}
               </div>
             </div>
+
+            {insights && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Recommended Services For You
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Lifetime completed visits: <strong>{insights.lifetimeVisits}</strong>
+                      {insights.isRepeatCustomer ? ' · Repeat Customer' : ''}
+                    </p>
+                  </div>
+                </div>
+                {(insights.recommendations || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Explore businesses to discover services tailored to your visits.
+                  </p>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {insights.recommendations.map((rec) => (
+                      <Link
+                        key={rec._id}
+                        to={`/appointments/book?businessId=${rec.business?._id}&serviceId=${rec._id}`}
+                        className="rounded-xl border border-slate-200 p-4 text-xs transition hover:border-indigo-300 hover:bg-indigo-50/30"
+                      >
+                        <p className="font-semibold text-slate-900">{rec.serviceName}</p>
+                        <p className="mt-0.5 text-indigo-600">{rec.business?.businessName}</p>
+                        <p className="mt-1 text-slate-500">
+                          {rec.durationMinutes}m &middot; ${Number(rec.price).toFixed(2)}
+                        </p>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -269,6 +315,43 @@ export default function DashboardPage() {
                 Appointments
               </Link>
             </div>
+
+            {insights && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Recommended Services For You
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Lifetime completed visits: <strong>{insights.lifetimeVisits}</strong>
+                      {insights.isRepeatCustomer ? ' · Repeat Customer' : ''}
+                    </p>
+                  </div>
+                </div>
+                {(insights.recommendations || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Explore businesses to discover services tailored to your visits.
+                  </p>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {insights.recommendations.map((rec) => (
+                      <Link
+                        key={rec._id}
+                        to={`/appointments/book?businessId=${rec.business?._id}&serviceId=${rec._id}`}
+                        className="rounded-xl border border-slate-200 p-4 text-xs transition hover:border-indigo-300 hover:bg-indigo-50/30"
+                      >
+                        <p className="font-semibold text-slate-900">{rec.serviceName}</p>
+                        <p className="mt-0.5 text-indigo-600">{rec.business?.businessName}</p>
+                        <p className="mt-1 text-slate-500">
+                          {rec.durationMinutes}m &middot; ${Number(rec.price).toFixed(2)}
+                        </p>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -373,6 +456,43 @@ export default function DashboardPage() {
                 )}
               </div>
             </div>
+
+            {insights && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Recommended Services For You
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Lifetime completed visits: <strong>{insights.lifetimeVisits}</strong>
+                      {insights.isRepeatCustomer ? ' · Repeat Customer' : ''}
+                    </p>
+                  </div>
+                </div>
+                {(insights.recommendations || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Explore businesses to discover services tailored to your visits.
+                  </p>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {insights.recommendations.map((rec) => (
+                      <Link
+                        key={rec._id}
+                        to={`/appointments/book?businessId=${rec.business?._id}&serviceId=${rec._id}`}
+                        className="rounded-xl border border-slate-200 p-4 text-xs transition hover:border-indigo-300 hover:bg-indigo-50/30"
+                      >
+                        <p className="font-semibold text-slate-900">{rec.serviceName}</p>
+                        <p className="mt-0.5 text-indigo-600">{rec.business?.businessName}</p>
+                        <p className="mt-1 text-slate-500">
+                          {rec.durationMinutes}m &middot; ${Number(rec.price).toFixed(2)}
+                        </p>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

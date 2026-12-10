@@ -57,6 +57,12 @@ const userSchema = new mongoose.Schema(
         ref: 'Business',
       },
     ],
+    favoriteServices: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Service',
+      },
+    ],
     notificationPreferences: {
       queueUpdates: { type: Boolean, default: true },
       appointmentUpdates: { type: Boolean, default: true },
