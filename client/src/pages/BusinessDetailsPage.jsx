@@ -186,6 +186,12 @@ export default function BusinessDetailsPage() {
                     >
                       Analytics
                     </Link>
+                    <Link
+                      to={`/businesses/${business.id}/reviews`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                    >
+                      Reviews
+                    </Link>
                   </div>
                 </div>
               )}

@@ -3,17 +3,30 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Heart,
   Layers,
   ListOrdered,
   Loader2,
   MapPin,
+  MessageSquare,
   Phone,
   Star,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/authContextValue';
+
+const WEEKDAYS = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+];
 
 export default function PublicBusinessProfilePage() {
   const { slugOrId } = useParams();
@@ -22,8 +35,13 @@ export default function PublicBusinessProfilePage() {
   const [reviewData, setReviewData] = useState({
     averageRating: 0,
     reviewCount: 0,
+    distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+    page: 1,
+    totalPages: 1,
     reviews: [],
   });
+  const [reviewSort, setReviewSort] = useState('newest');
+  const [reviewPage, setReviewPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -31,18 +49,9 @@ export default function PublicBusinessProfilePage() {
     let ignore = false;
     api
       .get(`/public/businesses/${slugOrId}`)
-      .then(async (res) => {
+      .then((res) => {
         if (!ignore) {
           setData(res.data);
-          const bizId = res.data.business?._id;
-          if (bizId) {
-            try {
-              const revRes = await api.get(`/reviews/business/${bizId}`);
-              if (!ignore) setReviewData(revRes.data);
-            } catch {
-              // ignore
-            }
-          }
         }
       })
       .catch((err) => {
@@ -57,6 +66,21 @@ export default function PublicBusinessProfilePage() {
   }, [slugOrId]);
 
   const bizId = data?.business?._id;
+
+  useEffect(() => {
+    if (!bizId) return;
+    let ignore = false;
+    api
+      .get(`/reviews/business/${bizId}?sort=${reviewSort}&page=${reviewPage}&limit=6`)
+      .then((revRes) => {
+        if (!ignore) setReviewData(revRes.data);
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
+  }, [bizId, reviewSort, reviewPage]);
+
   const isFav = Boolean(bizId && (user?.favoriteBusinesses || []).includes(bizId));
 
   const handleToggleFavorite = async () => {
@@ -152,14 +176,14 @@ export default function PublicBusinessProfilePage() {
 
               <div className="mt-6 flex flex-wrap gap-3">
                 <Link
-                  to="/appointments/book"
+                  to={`/appointments/book?businessId=${bizId}`}
                   className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
                 >
                   <Calendar className="h-4 w-4" />
                   Book Appointment
                 </Link>
                 <Link
-                  to="/queues"
+                  to={`/queues?businessId=${bizId}`}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   <ListOrdered className="h-4 w-4 text-indigo-600" />
@@ -168,19 +192,55 @@ export default function PublicBusinessProfilePage() {
               </div>
             </div>
 
+            {data.business.operatingHours && (
+              <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <h2 className="mb-3 text-base font-semibold text-slate-900">
+                  Operating Hours ({data.business.timezone || 'UTC'})
+                </h2>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {WEEKDAYS.map((day) => {
+                    const cfg = data.business.operatingHours[day];
+                    return (
+                      <div
+                        key={day}
+                        className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs"
+                      >
+                        <span className="font-medium capitalize text-slate-700">{day}</span>
+                        <span className="text-slate-600">
+                          {cfg?.isOpen === false
+                            ? 'Closed'
+                            : `${cfg?.openTime || '09:00'}–${cfg?.closeTime || '18:00'}`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             <section>
               <h2 className="mb-3 text-lg font-semibold text-slate-900">Branches</h2>
               <div className="grid gap-4 sm:grid-cols-2">
                 {data.branches.map((br) => (
                   <div
                     key={br._id}
-                    className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
                   >
-                    <h3 className="font-semibold text-slate-900">{br.branchName}</h3>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {br.address}, {br.city}, {br.state}
-                    </p>
-                    <p className="mt-1 text-xs text-slate-500">{br.contactNumber}</p>
+                    <div>
+                      <h3 className="font-semibold text-slate-900">{br.branchName}</h3>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {br.address}, {br.city}, {br.state}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">{br.contactNumber}</p>
+                    </div>
+                    <div className="mt-4">
+                      <Link
+                        to={`/appointments/book?businessId=${bizId}&branchId=${br._id}`}
+                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-500"
+                      >
+                        Book at this branch &rarr;
+                      </Link>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -192,52 +252,164 @@ export default function PublicBusinessProfilePage() {
                 {data.services.map((svc) => (
                   <div
                     key={svc._id}
-                    className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-semibold text-slate-900">{svc.serviceName}</h3>
-                      <span className="text-sm font-bold text-indigo-600">
-                        ${Number(svc.price).toFixed(2)}
-                      </span>
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="font-semibold text-slate-900">{svc.serviceName}</h3>
+                        <span className="text-sm font-bold text-indigo-600">
+                          ${Number(svc.price).toFixed(2)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600">{svc.description}</p>
+                      <p className="mt-2 text-xs text-slate-500">{svc.durationMinutes} min</p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-600">{svc.description}</p>
-                    <p className="mt-2 text-xs text-slate-500">{svc.durationMinutes} min</p>
+                    <div className="mt-4">
+                      <Link
+                        to={`/appointments/book?businessId=${bizId}&serviceId=${svc._id}${
+                          svc.branch?._id ? `&branchId=${svc.branch._id}` : ''
+                        }`}
+                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-500"
+                      >
+                        Book this service &rarr;
+                      </Link>
+                    </div>
                   </div>
                 ))}
               </div>
             </section>
 
             <section>
-              <h2 className="mb-3 text-lg font-semibold text-slate-900">
-                Customer Reviews ({reviewData.reviewCount})
-              </h2>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Customer Reviews ({reviewData.reviewCount})
+                </h2>
+
+                <select
+                  value={reviewSort}
+                  onChange={(e) => {
+                    setReviewPage(1);
+                    setReviewSort(e.target.value);
+                  }}
+                  aria-label="Sort reviews"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                >
+                  <option value="newest">Newest first</option>
+                  <option value="highest">Highest rated</option>
+                  <option value="lowest">Lowest rated</option>
+                </select>
+              </div>
+
+              {reviewData.reviewCount > 0 && (
+                <div className="mb-5 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="flex items-center gap-4">
+                      <span className="text-4xl font-bold text-slate-900">
+                        {reviewData.averageRating}
+                      </span>
+                      <div>
+                        <div className="flex items-center gap-0.5 text-amber-500">
+                          <Star className="h-4 w-4 fill-amber-400" />
+                          <span className="ml-1 text-xs font-semibold text-slate-700">
+                            out of 5
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          Based on {reviewData.reviewCount} verified reviews
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {[5, 4, 3, 2, 1].map((star) => {
+                        const count = reviewData.distribution?.[star] || 0;
+                        const pct = reviewData.reviewCount
+                          ? Math.round((count / reviewData.reviewCount) * 100)
+                          : 0;
+                        return (
+                          <div key={star} className="flex items-center gap-2 text-xs">
+                            <span className="w-8 text-slate-600">{star}★</span>
+                            <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
+                              <div
+                                className="h-full rounded-full bg-amber-400"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <span className="w-6 text-right text-slate-500">{count}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {reviewData.reviews.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
                   No reviews yet.
                 </div>
               ) : (
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {reviewData.reviews.map((rev) => (
-                    <div
-                      key={rev._id}
-                      className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-slate-900">
-                          {rev.customer?.name || 'Customer'}
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-semibold text-amber-600">
-                          <Star className="h-3.5 w-3.5 fill-amber-400" />
-                          {rev.rating}/5
-                        </span>
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {reviewData.reviews.map((rev) => (
+                      <div
+                        key={rev._id}
+                        className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-900">
+                            {rev.customer?.name || 'Customer'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-amber-600">
+                            <Star className="h-3.5 w-3.5 fill-amber-400" />
+                            {rev.rating}/5
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-indigo-600">{rev.service?.serviceName}</p>
+                        {rev.comment && (
+                          <p className="mt-2 text-xs text-slate-600">{rev.comment}</p>
+                        )}
+                        {rev.ownerResponse?.comment && (
+                          <div className="mt-3 rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
+                            <p className="flex items-center gap-1 font-semibold text-slate-900">
+                              <MessageSquare className="h-3 w-3 text-indigo-600" />
+                              Business Response
+                            </p>
+                            <p className="mt-1">{rev.ownerResponse.comment}</p>
+                          </div>
+                        )}
                       </div>
-                      <p className="mt-1 text-xs text-indigo-600">{rev.service?.serviceName}</p>
-                      {rev.comment && (
-                        <p className="mt-2 text-xs text-slate-600">{rev.comment}</p>
-                      )}
+                    ))}
+                  </div>
+
+                  {reviewData.totalPages > 1 && (
+                    <div className="mt-4 flex items-center justify-between text-xs text-slate-600">
+                      <span>
+                        Page {reviewData.page} of {reviewData.totalPages}
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={reviewPage <= 1}
+                          onClick={() => setReviewPage((p) => p - 1)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium disabled:opacity-40"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                          Prev
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewPage >= reviewData.totalPages}
+                          onClick={() => setReviewPage((p) => p + 1)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium disabled:opacity-40"
+                        >
+                          Next
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  ))}
-                </div>
+                  )}
+                </>
               )}
             </section>
           </div>

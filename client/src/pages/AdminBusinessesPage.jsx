@@ -14,6 +14,7 @@ import {
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
 import ApprovalStatusBadge from '../components/ApprovalStatusBadge';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 const STATUS_FILTERS = ['PENDING', 'APPROVED', 'REJECTED', 'ALL'];
 
@@ -31,6 +32,8 @@ export default function AdminBusinessesPage() {
   const [rejectionReason, setRejectionReason] = useState('');
   const [suspendingId, setSuspendingId] = useState(null);
   const [suspensionReason, setSuspensionReason] = useState('');
+  const [recentActivity, setRecentActivity] = useState([]);
+  const [confirmReactivateBiz, setConfirmReactivateBiz] = useState(null);
 
   const fetchOverview = useCallback(async () => {
     try {
@@ -74,6 +77,12 @@ export default function AdminBusinessesPage() {
       .get('/admin/overview', { withCredentials: true })
       .then(({ data }) => {
         if (!ignore) setOverview(data.stats);
+      })
+      .catch(() => {});
+    api
+      .get('/audit-logs?limit=6', { withCredentials: true })
+      .then(({ data }) => {
+        if (!ignore) setRecentActivity(data.logs || []);
       })
       .catch(() => {});
     fetchBusinesses(statusFilter, search)
@@ -184,6 +193,7 @@ export default function AdminBusinessesPage() {
       setActionError(err.response?.data?.message || 'Failed to reactivate business.');
     } finally {
       setBusyId(null);
+      setConfirmReactivateBiz(null);
     }
   };
 
@@ -386,7 +396,7 @@ export default function AdminBusinessesPage() {
                       <button
                         type="button"
                         disabled={busyId === biz.id}
-                        onClick={() => handleReactivate(biz.id)}
+                        onClick={() => setConfirmReactivateBiz(biz)}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
@@ -495,7 +505,47 @@ export default function AdminBusinessesPage() {
             ))}
           </div>
         )}
+
+        {recentActivity.length > 0 && (
+          <section className="mt-10 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <h2 className="mb-4 text-base font-semibold text-slate-900">
+              Recent Platform Activity
+            </h2>
+            <div className="divide-y divide-slate-100">
+              {recentActivity.map((log) => (
+                <div
+                  key={log._id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono font-semibold text-indigo-700">
+                      {log.action}
+                    </span>
+                    <span className="ml-2 text-slate-600">
+                      {log.business?.businessName || log.entityType} &middot;{' '}
+                      {log.actor?.name || 'System'}
+                    </span>
+                  </div>
+                  <span className="text-slate-400">
+                    {new Date(log.createdAt).toUTCString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </main>
+
+      <ConfirmDialog
+        open={Boolean(confirmReactivateBiz)}
+        title="Reactivate Business"
+        message={`Are you sure you want to reactivate "${confirmReactivateBiz?.businessName || ''}"?`}
+        confirmLabel="Reactivate"
+        tone="primary"
+        busy={Boolean(busyId)}
+        onCancel={() => setConfirmReactivateBiz(null)}
+        onConfirm={() => handleReactivate(confirmReactivateBiz.id)}
+      />
     </div>
   );
 }

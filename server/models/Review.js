@@ -39,6 +39,11 @@ const reviewSchema = new mongoose.Schema(
       default: '',
       maxlength: [600, 'Review comment cannot exceed 600 characters'],
     },
+    ownerResponse: {
+      comment: { type: String, trim: true, default: '', maxlength: 600 },
+      respondedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      respondedAt: { type: Date, default: null },
+    },
     isDemo: {
       type: Boolean,
       default: false,

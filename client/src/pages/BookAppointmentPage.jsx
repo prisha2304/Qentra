@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -18,6 +18,10 @@ const getTomorrowDateStr = () => {
 
 export default function BookAppointmentPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialBizParam = searchParams.get('businessId') || '';
+  const initialBranchParam = searchParams.get('branchId') || '';
+  const initialServiceParam = searchParams.get('serviceId') || '';
   const [businesses, setBusinesses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -42,10 +46,18 @@ export default function BookAppointmentPage() {
           const list = data.businesses || [];
           setBusinesses(list);
           if (list.length > 0) {
-            const first = list[0];
-            setSelectedBizId(first._id || first.id);
-            setSelectedBranchId(first.branches?.[0]?._id || '');
-            setSelectedServiceId(first.services?.[0]?._id || '');
+            const matchedBiz =
+              list.find((b) => (b._id || b.id) === initialBizParam) || list[0];
+            const bizBranches = matchedBiz.branches || [];
+            const matchedBranch =
+              bizBranches.find((br) => br._id === initialBranchParam) || bizBranches[0];
+            const bizServices = matchedBiz.services || [];
+            const matchedService =
+              bizServices.find((sv) => sv._id === initialServiceParam) || bizServices[0];
+
+            setSelectedBizId(matchedBiz._id || matchedBiz.id);
+            setSelectedBranchId(matchedBranch?._id || '');
+            setSelectedServiceId(matchedService?._id || '');
           }
         }
       })
@@ -58,7 +70,7 @@ export default function BookAppointmentPage() {
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [initialBizParam, initialBranchParam, initialServiceParam]);
 
   const currentBusiness = businesses.find(
     (b) => (b._id || b.id) === selectedBizId

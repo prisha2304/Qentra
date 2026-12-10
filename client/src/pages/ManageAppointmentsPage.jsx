@@ -2,20 +2,57 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Calendar, CheckCircle2, Loader2 } from 'lucide-react';
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
+import { useAuth } from '../context/authContextValue';
 
 const STATUS_OPTIONS = ['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW'];
 
 export default function ManageAppointmentsPage() {
+  const { user } = useAuth();
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [branchFilter, setBranchFilter] = useState('');
+  const [branches, setBranches] = useState([]);
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [busyId, setBusyId] = useState(null);
 
-  const loadAppointments = useCallback(async (filter) => {
-    const query = filter === 'ALL' ? '' : `?status=${filter}`;
-    const { data } = await api.get(`/appointments/manage${query}`, {
+  useEffect(() => {
+    if (user?.role === 'BUSINESS_STAFF') {
+      api
+        .get('/staff/my-assignments', { withCredentials: true })
+        .then(({ data }) => {
+          const allAssigned = (data.assignments || []).flatMap(
+            (a) => a.assignedBranches || []
+          );
+          setBranches(allAssigned);
+        })
+        .catch(() => {});
+    } else if (user?.role === 'BUSINESS_OWNER') {
+      api
+        .get('/businesses/my-businesses', { withCredentials: true })
+        .then(async ({ data }) => {
+          const bizList = data.businesses || [];
+          const branchArrays = await Promise.all(
+            bizList.map((b) =>
+              api
+                .get(`/businesses/${b.id}/branches`, { withCredentials: true })
+                .then((r) => r.data.branches || [])
+                .catch(() => [])
+            )
+          );
+          setBranches(branchArrays.flat());
+        })
+        .catch(() => {});
+    }
+  }, [user?.role]);
+
+  const loadAppointments = useCallback(async (filter, branchId) => {
+    const params = new URLSearchParams();
+    if (filter !== 'ALL') params.set('status', filter);
+    if (branchId) params.set('branchId', branchId);
+    const qs = params.toString();
+    const { data } = await api.get(`/appointments/manage${qs ? `?${qs}` : ''}`, {
       withCredentials: true,
     });
     return data.appointments || [];
@@ -23,7 +60,7 @@ export default function ManageAppointmentsPage() {
 
   useEffect(() => {
     let ignore = false;
-    loadAppointments(statusFilter)
+    loadAppointments(statusFilter, branchFilter)
       .then((list) => {
         if (!ignore) setAppointments(list);
       })
@@ -38,7 +75,7 @@ export default function ManageAppointmentsPage() {
     return () => {
       ignore = true;
     };
-  }, [statusFilter, loadAppointments]);
+  }, [statusFilter, branchFilter, loadAppointments]);
 
   const handleStatusUpdate = async (apptId, status) => {
     setError('');
@@ -51,7 +88,7 @@ export default function ManageAppointmentsPage() {
         { withCredentials: true }
       );
       setMsg(`Appointment marked as ${status}.`);
-      const list = await loadAppointments(statusFilter);
+      const list = await loadAppointments(statusFilter, branchFilter);
       setAppointments(list);
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to update status.');
@@ -75,7 +112,27 @@ export default function ManageAppointmentsPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
+          <div className="flex flex-wrap items-center gap-3">
+            {branches.length > 0 && (
+              <select
+                value={branchFilter}
+                onChange={(e) => {
+                  setLoading(true);
+                  setBranchFilter(e.target.value);
+                }}
+                aria-label="Filter by branch"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium"
+              >
+                <option value="">All Branches</option>
+                {branches.map((br) => (
+                  <option key={br._id || br.id} value={br._id || br.id}>
+                    {br.branchName}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
             {STATUS_OPTIONS.map((s) => (
               <button
                 key={s}
@@ -93,6 +150,7 @@ export default function ManageAppointmentsPage() {
                 {s}
               </button>
             ))}
+            </div>
           </div>
         </div>
 

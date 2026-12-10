@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,9 +12,12 @@ import {
 } from 'lucide-react';
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
+import ConfirmDialog from '../components/ConfirmDialog';
 import { getSocket } from '../utils/socket';
 
 export default function CustomerQueuesPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const businessFilter = searchParams.get('businessId') || '';
   const [queues, setQueues] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -23,17 +26,19 @@ export default function CustomerQueuesPage() {
   const [actionErr, setActionErr] = useState('');
   const [busyQueueId, setBusyQueueId] = useState(null);
   const [busyTicketId, setBusyTicketId] = useState(null);
+  const [confirmCancelId, setConfirmCancelId] = useState(null);
 
   const loadAll = useCallback(async () => {
+    const query = businessFilter ? `?businessId=${businessFilter}` : '';
     const [qRes, tRes] = await Promise.all([
-      api.get('/queues/available', { withCredentials: true }),
+      api.get(`/queues/available${query}`, { withCredentials: true }),
       api.get('/queues/my-tickets', { withCredentials: true }),
     ]);
     return {
       queues: qRes.data.queues || [],
       tickets: tRes.data.tickets || [],
     };
-  }, []);
+  }, [businessFilter]);
 
   useEffect(() => {
     let ignore = false;
@@ -135,11 +140,15 @@ export default function CustomerQueuesPage() {
       setActionErr(err.response?.data?.message || 'Unable to cancel ticket.');
     } finally {
       setBusyTicketId(null);
+      setConfirmCancelId(null);
     }
   };
 
   const activeTickets = tickets.filter((t) =>
     ['WAITING', 'CALLED', 'SERVING'].includes(t.status)
+  );
+  const pastTickets = tickets.filter(
+    (t) => !['WAITING', 'CALLED', 'SERVING'].includes(t.status)
   );
 
   return (
@@ -242,7 +251,7 @@ export default function CustomerQueuesPage() {
                               <button
                                 type="button"
                                 disabled={busyTicketId === tid}
-                                onClick={() => handleCancelTicket(tid)}
+                                onClick={() => setConfirmCancelId(tid)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
                               >
                                 <XCircle className="h-3.5 w-3.5" />
@@ -259,10 +268,21 @@ export default function CustomerQueuesPage() {
             </section>
 
             <section>
-              <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold text-slate-900">
-                <ListOrdered className="h-5 w-5 text-indigo-600" />
-                Available Queues
-              </h2>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="flex items-center gap-2 text-lg font-semibold text-slate-900">
+                  <ListOrdered className="h-5 w-5 text-indigo-600" />
+                  Available Queues
+                </h2>
+                {businessFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchParams({})}
+                    className="text-xs font-semibold text-indigo-600 hover:underline"
+                  >
+                    Show all businesses
+                  </button>
+                )}
+              </div>
 
               {queues.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
@@ -312,9 +332,49 @@ export default function CustomerQueuesPage() {
                 </div>
               )}
             </section>
+
+            <section>
+              <h2 className="mb-4 text-lg font-semibold text-slate-900">Queue History</h2>
+              {pastTickets.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+                  No past queue tickets yet.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {pastTickets.slice(0, 15).map((t) => (
+                    <div
+                      key={t._id || t.id}
+                      className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-3.5 text-xs"
+                    >
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          {t.ticketNumber} &middot; {t.business?.businessName} ({t.branch?.branchName})
+                        </p>
+                        <p className="text-slate-500">
+                          {t.queue?.name} &middot; {new Date(t.joinedAt).toUTCString()}
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700">
+                        {t.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
       </main>
+
+      <ConfirmDialog
+        open={Boolean(confirmCancelId)}
+        title="Cancel Queue Ticket"
+        message="Are you sure you want to leave this queue and cancel your ticket?"
+        confirmLabel="Cancel Ticket"
+        busy={Boolean(busyTicketId)}
+        onCancel={() => setConfirmCancelId(null)}
+        onConfirm={() => handleCancelTicket(confirmCancelId)}
+      />
     </div>
   );
 }

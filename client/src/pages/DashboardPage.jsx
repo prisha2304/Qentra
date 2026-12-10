@@ -3,9 +3,14 @@ import { Link } from 'react-router-dom';
 import {
   Building2,
   Calendar,
+  Clock,
+  Compass,
+  Heart,
   ListOrdered,
   Loader2,
+  MapPin,
   PlusCircle,
+  QrCode,
   ShieldCheck,
   Ticket,
   Users,
@@ -96,6 +101,13 @@ export default function DashboardPage() {
 
             <div className="flex flex-wrap gap-3">
               <Link
+                to="/explore"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Compass className="h-4 w-4 text-indigo-600" />
+                Explore Businesses
+              </Link>
+              <Link
                 to="/queues"
                 className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
               >
@@ -110,12 +122,84 @@ export default function DashboardPage() {
                 Book Appointment
               </Link>
               <Link
-                to="/appointments"
+                to="/profile"
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Calendar className="h-4 w-4 text-indigo-600" />
-                My Appointments
+                <Heart className="h-4 w-4 text-rose-500" />
+                Favorites &amp; Profile
               </Link>
+            </div>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-slate-900">Active Queue Tickets</h2>
+                  <Link to="/queues" className="text-xs font-semibold text-indigo-600">
+                    View all
+                  </Link>
+                </div>
+                {(summary.activeTickets || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">No active queue tickets.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {summary.activeTickets.map((t) => {
+                      const tid = t._id || t.id;
+                      return (
+                        <div
+                          key={tid}
+                          className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 text-xs"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-900">
+                              {t.ticketNumber} &middot; {t.business?.businessName}
+                            </p>
+                            <p className="text-slate-500">
+                              {t.branch?.branchName} &middot; {t.status}
+                              {t.position ? ` · #${t.position} (~${t.estimatedWaitMinutes}m)` : ''}
+                            </p>
+                          </div>
+                          <Link
+                            to={`/queues/tickets/${tid}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            <QrCode className="h-3.5 w-3.5" />
+                            QR
+                          </Link>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-slate-900">Upcoming Appointments</h2>
+                  <Link to="/appointments" className="text-xs font-semibold text-indigo-600">
+                    View all
+                  </Link>
+                </div>
+                {(summary.upcomingAppointments || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">No upcoming appointments.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {summary.upcomingAppointments.map((a) => (
+                      <div
+                        key={a._id}
+                        className="rounded-xl bg-slate-50 px-4 py-3 text-xs"
+                      >
+                        <p className="font-semibold text-slate-900">
+                          {a.service?.serviceName} &middot; {a.business?.businessName}
+                        </p>
+                        <p className="mt-0.5 flex items-center gap-1 text-slate-500">
+                          <Clock className="h-3.5 w-3.5" />
+                          {new Date(a.startTime).toUTCString()} &middot; {a.branch?.branchName}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -228,6 +312,66 @@ export default function DashboardPage() {
                 <Calendar className="h-4 w-4 text-indigo-600" />
                 Manage Appointments
               </Link>
+            </div>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <h2 className="mb-4 text-base font-semibold text-slate-900">
+                  My Assigned Branches
+                </h2>
+                {(summary.assignments || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">No active branch assignments.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {summary.assignments.map((a) => (
+                      <div key={a._id} className="rounded-xl bg-slate-50 p-4 text-xs">
+                        <p className="font-semibold text-slate-900">
+                          {a.business?.businessName} &middot; {a.staffRole}
+                        </p>
+                        <div className="mt-2 space-y-1 text-slate-600">
+                          {(a.assignedBranches || []).map((br) => (
+                            <p key={br._id} className="flex items-center gap-1.5">
+                              <MapPin className="h-3.5 w-3.5 text-indigo-600" />
+                              {br.branchName} ({br.city})
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <h2 className="mb-4 text-base font-semibold text-slate-900">
+                  Today&apos;s Appointments
+                </h2>
+                {(summary.todaysAppointments || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">No appointments scheduled for today.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {summary.todaysAppointments.map((appt) => (
+                      <div
+                        key={appt._id}
+                        className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5 text-xs"
+                      >
+                        <div>
+                          <p className="font-semibold text-slate-900">
+                            {appt.service?.serviceName} &middot; {appt.customer?.name}
+                          </p>
+                          <p className="text-slate-500">
+                            {appt.branch?.branchName} &middot;{' '}
+                            {new Date(appt.startTime).toISOString().slice(11, 16)} UTC
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-white px-2 py-0.5 font-semibold text-slate-700">
+                          {appt.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

@@ -12,6 +12,7 @@ const BranchSettingsPage = lazy(() => import('./pages/BranchSettingsPage'));
 const BusinessAnalyticsPage = lazy(() => import('./pages/BusinessAnalyticsPage'));
 const BusinessBranchesPage = lazy(() => import('./pages/BusinessBranchesPage'));
 const BusinessDetailsPage = lazy(() => import('./pages/BusinessDetailsPage'));
+const BusinessReviewsPage = lazy(() => import('./pages/BusinessReviewsPage'));
 const BusinessServicesPage = lazy(() => import('./pages/BusinessServicesPage'));
 const BusinessSettingsPage = lazy(() => import('./pages/BusinessSettingsPage'));
 const BusinessStaffPage = lazy(() => import('./pages/BusinessStaffPage'));
@@ -83,6 +84,7 @@ export default function App() {
               />
               <Route path="/businesses/:businessId/services" element={<BusinessServicesPage />} />
               <Route path="/businesses/:businessId/staff" element={<BusinessStaffPage />} />
+              <Route path="/businesses/:businessId/reviews" element={<BusinessReviewsPage />} />
             </Route>
 
             <Route element={<ProtectedRoute allowedRoles={['BUSINESS_OWNER', 'BUSINESS_STAFF']} />}>
