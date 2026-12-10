@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import api from '../api/axios';
 import { getSocket } from '../utils/socket';
@@ -7,6 +7,7 @@ export default function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const containerRef = useRef(null);
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -19,6 +20,24 @@ export default function NotificationBell() {
       // Non-blocking
     }
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleClickOutside = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [open]);
 
   useEffect(() => {
     let ignore = false;
@@ -74,7 +93,7 @@ export default function NotificationBell() {
   };
 
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative">
       <button
         type="button"
         onClick={() => {
@@ -83,6 +102,7 @@ export default function NotificationBell() {
           if (next) loadNotifications();
         }}
         aria-label="Notifications"
+        aria-expanded={open}
         className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
       >
         <Bell className="h-4 w-4" />
@@ -116,10 +136,11 @@ export default function NotificationBell() {
               </p>
             ) : (
               notifications.map((n) => (
-                <div
+                <button
                   key={n.id}
+                  type="button"
                   onClick={() => !n.isRead && handleMarkRead(n.id)}
-                  className={`cursor-pointer px-4 py-3 transition hover:bg-slate-50 ${
+                  className={`block w-full px-4 py-3 text-left transition hover:bg-slate-50 ${
                     n.isRead ? 'bg-white' : 'bg-indigo-50/40'
                   }`}
                 >
@@ -130,7 +151,12 @@ export default function NotificationBell() {
                     )}
                   </div>
                   <p className="mt-1 text-xs text-slate-600">{n.message}</p>
-                </div>
+                  {n.createdAt && (
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {new Date(n.createdAt).toLocaleString()}
+                    </p>
+                  )}
+                </button>
               ))
             )}
           </div>

@@ -3,13 +3,19 @@ import { Link, useParams } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, Clock, Loader2, MapPin, QrCode } from 'lucide-react';
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
+import { useAuth } from '../context/authContextValue';
 import { getSocket } from '../utils/socket';
 
 export default function TicketDetailsPage() {
   const { ticketId } = useParams();
+  const { user } = useAuth();
   const [ticket, setTicket] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const backPath =
+    user?.role === 'BUSINESS_OWNER' || user?.role === 'BUSINESS_STAFF'
+      ? '/manage/queues'
+      : '/queues';
 
   useEffect(() => {
     let ignore = false;
@@ -55,7 +61,7 @@ export default function TicketDetailsPage() {
 
       <main className="mx-auto max-w-xl px-6 py-10">
         <Link
-          to="/queues"
+          to={backPath}
           className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"
         >
           <ArrowLeft className="h-4 w-4" />

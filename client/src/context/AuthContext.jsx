@@ -41,6 +41,16 @@ export function AuthProvider({ children }) {
     fetchCurrentUser();
   }, [fetchCurrentUser]);
 
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setUser(null);
+    };
+    window.addEventListener('qentra:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('qentra:unauthorized', handleUnauthorized);
+    };
+  }, []);
+
   const login = useCallback(async (credentials) => {
     const { data } = await api.post('/auth/login', credentials, {
       withCredentials: true,

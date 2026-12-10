@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowRight,
   Building2,
   ChevronLeft,
   ChevronRight,
   Heart,
   Layers,
-  Loader2,
   MapPin,
+  RefreshCw,
   Search,
 } from 'lucide-react';
 import api from '../api/axios';
@@ -20,44 +21,78 @@ export default function ExploreBusinessesPage() {
   const { user, fetchCurrentUser } = useAuth();
   const [businesses, setBusinesses] = useState([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [category, setCategory] = useState('ALL');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [togglingFavId, setTogglingFavId] = useState(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const buildQueryString = useCallback(() => {
+    const params = new URLSearchParams({ page: String(page), limit: '9' });
+    if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+    if (category !== 'ALL') params.set('category', category);
+    return params.toString();
+  }, [debouncedSearch, category, page]);
+
+  const loadBusinesses = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const { data } = await api.get(`/public/businesses?${buildQueryString()}`);
+      setBusinesses(data.businesses || []);
+      setTotalPages(data.totalPages || 1);
+    } catch (err) {
+      setBusinesses([]);
+      setError(err.response?.data?.message || 'Unable to load businesses right now.');
+    } finally {
+      setLoading(false);
+    }
+  }, [buildQueryString]);
 
   useEffect(() => {
     let ignore = false;
-    const params = new URLSearchParams({ page: String(page), limit: '9' });
-    if (search.trim()) params.set('search', search.trim());
-    if (category !== 'ALL') params.set('category', category);
-
     api
-      .get(`/public/businesses?${params.toString()}`)
+      .get(`/public/businesses?${buildQueryString()}`)
       .then(({ data }) => {
         if (!ignore) {
           setBusinesses(data.businesses || []);
           setTotalPages(data.totalPages || 1);
+          setError('');
         }
       })
-      .catch(() => {
-        if (!ignore) setBusinesses([]);
+      .catch((err) => {
+        if (!ignore) {
+          setBusinesses([]);
+          setError(err.response?.data?.message || 'Unable to load businesses right now.');
+        }
       })
       .finally(() => {
         if (!ignore) setLoading(false);
       });
-
     return () => {
       ignore = true;
     };
-  }, [search, category, page]);
+  }, [buildQueryString]);
 
   const handleToggleFavorite = async (businessId) => {
-    if (!user) return;
+    if (!user || togglingFavId === businessId) return;
+    setTogglingFavId(businessId);
     try {
       await api.post(`/auth/favorites/${businessId}`, {}, { withCredentials: true });
       await fetchCurrentUser();
-    } catch {
-      // ignore
+    } catch (err) {
+      setError(err.response?.data?.message || 'Unable to update favorite.');
+    } finally {
+      setTogglingFavId(null);
     }
   };
 
@@ -120,6 +155,7 @@ export default function ExploreBusinessesPage() {
                 setPage(1);
                 setSearch(e.target.value);
               }}
+              aria-label="Search businesses by name or city"
               className="w-full rounded-lg border border-slate-300 py-2 pr-3 pl-9 text-sm"
             />
           </div>
@@ -147,9 +183,28 @@ export default function ExploreBusinessesPage() {
         </div>
 
         {loading ? (
-          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-8 text-sm text-slate-600">
-            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-            Searching businesses...
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
+            {[1, 2, 3, 4, 5, 6].map((i) => (
+              <div
+                key={i}
+                className="h-52 animate-pulse rounded-2xl border border-slate-200 bg-white p-6"
+              />
+            ))}
+          </div>
+        ) : error ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-5 w-5 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={loadBusinesses}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
           </div>
         ) : businesses.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
@@ -175,9 +230,10 @@ export default function ExploreBusinessesPage() {
                         {user && (
                           <button
                             type="button"
+                            disabled={togglingFavId === bid}
                             onClick={() => handleToggleFavorite(bid)}
-                            aria-label="Toggle favorite"
-                            className={`rounded-lg p-1.5 transition ${
+                            aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
+                            className={`rounded-lg p-1.5 transition disabled:opacity-50 ${
                               isFav
                                 ? 'text-rose-600 hover:bg-rose-50'
                                 : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'

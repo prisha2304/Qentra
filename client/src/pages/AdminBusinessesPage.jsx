@@ -22,6 +22,7 @@ export default function AdminBusinessesPage() {
   const [overview, setOverview] = useState(null);
   const [statusFilter, setStatusFilter] = useState('PENDING');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [businesses, setBusinesses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -37,12 +38,23 @@ export default function AdminBusinessesPage() {
 
   const fetchOverview = useCallback(async () => {
     try {
-      const { data } = await api.get('/admin/overview', { withCredentials: true });
-      setOverview(data.stats);
+      const [ovRes, actRes] = await Promise.all([
+        api.get('/admin/overview', { withCredentials: true }),
+        api.get('/audit-logs?limit=6', { withCredentials: true }),
+      ]);
+      setOverview(ovRes.data.stats);
+      setRecentActivity(actRes.data.logs || []);
     } catch {
       // non-blocking
     }
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const fetchBusinesses = useCallback(async (filter, q) => {
     const params = new URLSearchParams();
@@ -85,7 +97,7 @@ export default function AdminBusinessesPage() {
         if (!ignore) setRecentActivity(data.logs || []);
       })
       .catch(() => {});
-    fetchBusinesses(statusFilter, search)
+    fetchBusinesses(statusFilter, debouncedSearch)
       .then((list) => {
         if (!ignore) {
           setBusinesses(list);
@@ -104,7 +116,7 @@ export default function AdminBusinessesPage() {
     return () => {
       ignore = true;
     };
-  }, [statusFilter, search, fetchBusinesses]);
+  }, [statusFilter, debouncedSearch, fetchBusinesses]);
 
   const handleApprove = async (businessId) => {
     setActionError('');
@@ -117,7 +129,7 @@ export default function AdminBusinessesPage() {
         { withCredentials: true }
       );
       setActionSuccess(`Approved "${data.business.businessName}".`);
-      await Promise.all([loadBusinesses(statusFilter, search), fetchOverview()]);
+      await Promise.all([loadBusinesses(statusFilter, debouncedSearch), fetchOverview()]);
     } catch (err) {
       setActionError(err.response?.data?.message || 'Failed to approve business.');
     } finally {
@@ -143,7 +155,7 @@ export default function AdminBusinessesPage() {
       setActionSuccess(`Rejected "${data.business.businessName}".`);
       setRejectingId(null);
       setRejectionReason('');
-      await Promise.all([loadBusinesses(statusFilter, search), fetchOverview()]);
+      await Promise.all([loadBusinesses(statusFilter, debouncedSearch), fetchOverview()]);
     } catch (err) {
       setActionError(err.response?.data?.message || 'Failed to reject business.');
     } finally {
@@ -169,7 +181,7 @@ export default function AdminBusinessesPage() {
       setActionSuccess(`Suspended "${data.business.businessName}".`);
       setSuspendingId(null);
       setSuspensionReason('');
-      await Promise.all([loadBusinesses(statusFilter, search), fetchOverview()]);
+      await Promise.all([loadBusinesses(statusFilter, debouncedSearch), fetchOverview()]);
     } catch (err) {
       setActionError(err.response?.data?.message || 'Failed to suspend business.');
     } finally {
@@ -188,7 +200,7 @@ export default function AdminBusinessesPage() {
         { withCredentials: true }
       );
       setActionSuccess(`Reactivated "${data.business.businessName}".`);
-      await Promise.all([loadBusinesses(statusFilter, search), fetchOverview()]);
+      await Promise.all([loadBusinesses(statusFilter, debouncedSearch), fetchOverview()]);
     } catch (err) {
       setActionError(err.response?.data?.message || 'Failed to reactivate business.');
     } finally {

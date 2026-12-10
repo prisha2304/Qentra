@@ -1,16 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   Building2,
   Calendar,
   Clock,
   Compass,
+  FileText,
   Heart,
   ListOrdered,
-  Loader2,
   MapPin,
   PlusCircle,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   Ticket,
   Users,
@@ -40,30 +42,61 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState(null);
   const [insights, setInsights] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const role = user?.role;
+
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const { data } = await api.get('/dashboard/summary', { withCredentials: true });
+      setSummary(data);
+      if (role === 'CUSTOMER') {
+        api
+          .get('/customer/insights', { withCredentials: true })
+          .then((res) => setInsights(res.data))
+          .catch(() => {});
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || 'Unable to load dashboard summary.');
+    } finally {
+      setLoading(false);
+    }
+  }, [role]);
 
   useEffect(() => {
     let ignore = false;
     api
       .get('/dashboard/summary', { withCredentials: true })
       .then(({ data }) => {
-        if (!ignore) setSummary(data);
+        if (!ignore) {
+          setSummary(data);
+          setError('');
+        }
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (!ignore) {
+          setError(err.response?.data?.message || 'Unable to load dashboard summary.');
+        }
+      })
       .finally(() => {
         if (!ignore) setLoading(false);
       });
-    if (user?.role === 'CUSTOMER') {
+
+    if (role === 'CUSTOMER') {
       api
         .get('/customer/insights', { withCredentials: true })
-        .then(({ data }) => {
-          if (!ignore) setInsights(data);
+        .then((res) => {
+          if (!ignore) setInsights(res.data);
         })
         .catch(() => {});
     }
+
     return () => {
       ignore = true;
     };
-  }, [user?.role]);
+  }, [role]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -82,9 +115,36 @@ export default function DashboardPage() {
         </div>
 
         {loading && (
-          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-8 text-sm text-slate-600">
-            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-            Loading dashboard overview...
+          <div className="space-y-6" aria-busy="true" aria-label="Loading dashboard">
+            <div className="grid gap-4 sm:grid-cols-3">
+              {[1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-24 animate-pulse rounded-2xl border border-slate-200 bg-white p-5"
+                />
+              ))}
+            </div>
+            <div className="grid gap-6 lg:grid-cols-2">
+              <div className="h-44 animate-pulse rounded-2xl border border-slate-200 bg-white p-6" />
+              <div className="h-44 animate-pulse rounded-2xl border border-slate-200 bg-white p-6" />
+            </div>
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-5 w-5 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={loadDashboard}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
           </div>
         )}
 
@@ -148,7 +208,12 @@ export default function DashboardPage() {
                   </Link>
                 </div>
                 {(summary.activeTickets || []).length === 0 ? (
-                  <p className="text-xs text-slate-500">No active queue tickets.</p>
+                  <p className="text-xs text-slate-500">
+                    No active queue tickets.{' '}
+                    <Link to="/queues" className="font-semibold text-indigo-600 hover:underline">
+                      Join a queue
+                    </Link>
+                  </p>
                 ) : (
                   <div className="space-y-3">
                     {summary.activeTickets.map((t) => {
@@ -189,7 +254,15 @@ export default function DashboardPage() {
                   </Link>
                 </div>
                 {(summary.upcomingAppointments || []).length === 0 ? (
-                  <p className="text-xs text-slate-500">No upcoming appointments.</p>
+                  <p className="text-xs text-slate-500">
+                    No upcoming appointments.{' '}
+                    <Link
+                      to="/appointments/book"
+                      className="font-semibold text-indigo-600 hover:underline"
+                    >
+                      Book one now
+                    </Link>
+                  </p>
                 ) : (
                   <div className="space-y-3">
                     {summary.upcomingAppointments.map((a) => (
@@ -315,43 +388,6 @@ export default function DashboardPage() {
                 Appointments
               </Link>
             </div>
-
-            {insights && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">
-                      Recommended Services For You
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Lifetime completed visits: <strong>{insights.lifetimeVisits}</strong>
-                      {insights.isRepeatCustomer ? ' · Repeat Customer' : ''}
-                    </p>
-                  </div>
-                </div>
-                {(insights.recommendations || []).length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    Explore businesses to discover services tailored to your visits.
-                  </p>
-                ) : (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {insights.recommendations.map((rec) => (
-                      <Link
-                        key={rec._id}
-                        to={`/appointments/book?businessId=${rec.business?._id}&serviceId=${rec._id}`}
-                        className="rounded-xl border border-slate-200 p-4 text-xs transition hover:border-indigo-300 hover:bg-indigo-50/30"
-                      >
-                        <p className="font-semibold text-slate-900">{rec.serviceName}</p>
-                        <p className="mt-0.5 text-indigo-600">{rec.business?.businessName}</p>
-                        <p className="mt-1 text-slate-500">
-                          {rec.durationMinutes}m &middot; ${Number(rec.price).toFixed(2)}
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
 
@@ -456,43 +492,6 @@ export default function DashboardPage() {
                 )}
               </div>
             </div>
-
-            {insights && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">
-                      Recommended Services For You
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Lifetime completed visits: <strong>{insights.lifetimeVisits}</strong>
-                      {insights.isRepeatCustomer ? ' · Repeat Customer' : ''}
-                    </p>
-                  </div>
-                </div>
-                {(insights.recommendations || []).length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    Explore businesses to discover services tailored to your visits.
-                  </p>
-                ) : (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {insights.recommendations.map((rec) => (
-                      <Link
-                        key={rec._id}
-                        to={`/appointments/book?businessId=${rec.business?._id}&serviceId=${rec._id}`}
-                        className="rounded-xl border border-slate-200 p-4 text-xs transition hover:border-indigo-300 hover:bg-indigo-50/30"
-                      >
-                        <p className="font-semibold text-slate-900">{rec.serviceName}</p>
-                        <p className="mt-0.5 text-indigo-600">{rec.business?.businessName}</p>
-                        <p className="mt-1 text-slate-500">
-                          {rec.durationMinutes}m &middot; ${Number(rec.price).toFixed(2)}
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
 
@@ -521,13 +520,22 @@ export default function DashboardPage() {
               />
             </div>
 
-            <Link
-              to="/admin/businesses"
-              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              Review Business Applications
-            </Link>
+            <div className="flex flex-wrap gap-3">
+              <Link
+                to="/admin/businesses"
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Review Business Applications
+              </Link>
+              <Link
+                to="/audit-logs"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <FileText className="h-4 w-4 text-indigo-600" />
+                Platform Audit Logs
+              </Link>
+            </div>
           </div>
         )}
       </main>
