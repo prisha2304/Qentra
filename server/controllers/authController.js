@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+import Business, { APPROVAL_STATUSES } from '../models/Business.js';
 import User, { PUBLIC_REGISTRATION_ROLES, USER_ROLES } from '../models/User.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { clearAuthCookie, generateToken, setAuthCookie } from '../utils/jwt.js';
@@ -11,6 +13,13 @@ const formatSafeUser = (user) => ({
   email: user.email,
   role: user.role,
   isActive: user.isActive,
+  phone: user.phone || '',
+  favoriteBusinesses: (user.favoriteBusinesses || []).map((id) => id.toString()),
+  notificationPreferences: user.notificationPreferences || {
+    queueUpdates: true,
+    appointmentUpdates: true,
+    staffInvitations: true,
+  },
   createdAt: user.createdAt,
   updatedAt: user.updatedAt,
 });
@@ -132,5 +141,122 @@ export const logout = asyncHandler(async (req, res) => {
   return res.status(200).json({
     status: 'success',
     message: 'Logged out successfully',
+  });
+});
+
+/**
+ * PATCH /api/auth/profile
+ * Update the authenticated user's profile and notification preferences.
+ */
+export const updateProfile = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user.id);
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  if (req.body.name !== undefined) {
+    const trimmedName = String(req.body.name).trim();
+    if (trimmedName.length < 2) {
+      res.status(400);
+      throw new Error('Name must be at least 2 characters');
+    }
+    user.name = trimmedName;
+  }
+
+  if (req.body.phone !== undefined) {
+    user.phone = String(req.body.phone).trim();
+  }
+
+  if (req.body.notificationPreferences && typeof req.body.notificationPreferences === 'object') {
+    const prefs = req.body.notificationPreferences;
+    user.notificationPreferences = {
+      queueUpdates:
+        prefs.queueUpdates !== undefined
+          ? Boolean(prefs.queueUpdates)
+          : user.notificationPreferences?.queueUpdates ?? true,
+      appointmentUpdates:
+        prefs.appointmentUpdates !== undefined
+          ? Boolean(prefs.appointmentUpdates)
+          : user.notificationPreferences?.appointmentUpdates ?? true,
+      staffInvitations:
+        prefs.staffInvitations !== undefined
+          ? Boolean(prefs.staffInvitations)
+          : user.notificationPreferences?.staffInvitations ?? true,
+    };
+  }
+
+  await user.save();
+
+  return res.status(200).json({
+    status: 'success',
+    message: 'Profile updated',
+    user: formatSafeUser(user),
+  });
+});
+
+/**
+ * GET /api/auth/favorites
+ */
+export const getFavorites = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user.id).populate({
+    path: 'favoriteBusinesses',
+    match: {
+      approvalStatus: APPROVAL_STATUSES.APPROVED,
+      isActive: true,
+      isSuspended: { $ne: true },
+    },
+    select: 'businessName slug category description city state country',
+  });
+
+  return res.status(200).json({
+    status: 'success',
+    favorites: user?.favoriteBusinesses || [],
+  });
+});
+
+/**
+ * POST /api/auth/favorites/:businessId
+ * Toggle a business in the user's favoriteBusinesses list.
+ */
+export const toggleFavoriteBusiness = asyncHandler(async (req, res) => {
+  const { businessId } = req.params;
+  if (!mongoose.isValidObjectId(businessId)) {
+    res.status(400);
+    throw new Error('Invalid business ID');
+  }
+
+  const business = await Business.findOne({
+    _id: businessId,
+    approvalStatus: APPROVAL_STATUSES.APPROVED,
+    isActive: true,
+    isSuspended: { $ne: true },
+  });
+
+  if (!business) {
+    res.status(404);
+    throw new Error('Approved active business not found');
+  }
+
+  const user = await User.findById(req.user.id);
+  const existingIdx = (user.favoriteBusinesses || []).findIndex(
+    (id) => id.toString() === businessId
+  );
+
+  let isFavorite;
+  if (existingIdx >= 0) {
+    user.favoriteBusinesses.splice(existingIdx, 1);
+    isFavorite = false;
+  } else {
+    user.favoriteBusinesses.push(business._id);
+    isFavorite = true;
+  }
+
+  await user.save();
+
+  return res.status(200).json({
+    status: 'success',
+    isFavorite,
+    favoriteBusinesses: user.favoriteBusinesses.map((id) => id.toString()),
   });
 });

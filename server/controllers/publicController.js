@@ -10,7 +10,9 @@ import asyncHandler from '../utils/asyncHandler.js';
  * Public discovery of approved, active, non-suspended businesses.
  */
 export const discoverBusinesses = asyncHandler(async (req, res) => {
-  const { search, category, city } = req.query;
+  const { search, category, city, page = '1', limit = '12' } = req.query;
+  const pageNum = Math.max(Number(page) || 1, 1);
+  const limitNum = Math.min(Math.max(Number(limit) || 12, 1), 60);
 
   const filter = {
     approvalStatus: APPROVAL_STATUSES.APPROVED,
@@ -37,10 +39,14 @@ export const discoverBusinesses = asyncHandler(async (req, res) => {
     ];
   }
 
-  const businesses = await Business.find(filter)
-    .select('businessName slug category description city state country website timezone')
-    .sort({ businessName: 1 })
-    .limit(60);
+  const [businesses, total] = await Promise.all([
+    Business.find(filter)
+      .select('businessName slug category description city state country website timezone')
+      .sort({ businessName: 1 })
+      .skip((pageNum - 1) * limitNum)
+      .limit(limitNum),
+    Business.countDocuments(filter),
+  ]);
 
   const bizIds = businesses.map((b) => b._id);
 
@@ -60,6 +66,10 @@ export const discoverBusinesses = asyncHandler(async (req, res) => {
 
   return res.status(200).json({
     status: 'success',
+    page: pageNum,
+    limit: limitNum,
+    total,
+    totalPages: Math.ceil(total / limitNum) || 1,
     businesses: businesses.map((b) => {
       const id = b._id.toString();
       return {

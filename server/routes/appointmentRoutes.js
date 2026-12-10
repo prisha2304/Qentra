@@ -3,6 +3,7 @@ import {
   bookAppointment,
   browseBookableBusinesses,
   cancelMyAppointment,
+  downloadAppointmentConfirmation,
   getAvailableSlots,
   getManagedAppointments,
   getMyAppointments,
@@ -21,6 +22,7 @@ router.get('/browse', browseBookableBusinesses);
 router.get('/slots', getAvailableSlots);
 router.post('/', authorizeRoles(USER_ROLES.CUSTOMER), bookAppointment);
 router.get('/my-appointments', authorizeRoles(USER_ROLES.CUSTOMER), getMyAppointments);
+router.get('/:appointmentId/confirmation', downloadAppointmentConfirmation);
 router.patch('/:appointmentId/cancel', authorizeRoles(USER_ROLES.CUSTOMER), cancelMyAppointment);
 router.patch(
   '/:appointmentId/reschedule',

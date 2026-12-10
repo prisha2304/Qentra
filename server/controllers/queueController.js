@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import QRCode from 'qrcode';
 import Branch from '../models/Branch.js';
 import Business, { APPROVAL_STATUSES } from '../models/Business.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
@@ -19,13 +20,42 @@ import { getIO } from '../utils/socketRegistry.js';
 const formatTicketNumber = (prefix, seq) =>
   `${prefix || 'Q'}-${String(seq).padStart(3, '0')}`;
 
-const computeQueueMetrics = async (queue) => {
-  const waitingTickets = await QueueTicket.find({
+/**
+ * Compute average service duration from recent COMPLETED tickets when >= 3 samples exist,
+ * falling back to the queue's configured averageServiceMinutes.
+ */
+const getEffectiveAvgServiceMinutes = async (queue) => {
+  const recentCompleted = await QueueTicket.find({
     queue: queue._id,
-    status: TICKET_STATUSES.WAITING,
-  }).sort({ sequenceNumber: 1 });
+    status: TICKET_STATUSES.COMPLETED,
+    calledAt: { $ne: null },
+    completedAt: { $ne: null },
+  })
+    .select('calledAt completedAt')
+    .sort({ completedAt: -1 })
+    .limit(20);
 
-  const avgMinutes = queue.averageServiceMinutes || 15;
+  const validSamples = recentCompleted
+    .map((t) => (t.completedAt.getTime() - t.calledAt.getTime()) / 60000)
+    .filter((mins) => mins >= 1 && mins <= 240);
+
+  if (validSamples.length >= 3) {
+    const avg = validSamples.reduce((sum, m) => sum + m, 0) / validSamples.length;
+    return Math.round(avg);
+  }
+
+  return queue.averageServiceMinutes || 15;
+};
+
+const computeQueueMetrics = async (queue) => {
+  const [waitingTickets, avgMinutes] = await Promise.all([
+    QueueTicket.find({
+      queue: queue._id,
+      status: TICKET_STATUSES.WAITING,
+    }).sort({ sequenceNumber: 1 }),
+    getEffectiveAvgServiceMinutes(queue),
+  ]);
+
   return waitingTickets.map((ticket, index) => ({
     ticket,
     position: index + 1,
@@ -702,5 +732,74 @@ export const cancelMyTicket = asyncHandler(async (req, res) => {
     status: 'success',
     message: 'Ticket cancelled',
     ticket,
+  });
+});
+
+/**
+ * GET /api/queues/tickets/:ticketId
+ * Return digital ticket details + scannable QR code data URL for the ticket owner (or staff/owner).
+ */
+export const getTicketDetails = asyncHandler(async (req, res) => {
+  const { ticketId } = req.params;
+  if (!mongoose.isValidObjectId(ticketId)) {
+    res.status(400);
+    throw new Error('Invalid ticket ID');
+  }
+
+  const ticket = await QueueTicket.findById(ticketId)
+    .populate('business', 'businessName category')
+    .populate('branch', 'branchName address city contactNumber')
+    .populate('queue', 'name averageServiceMinutes')
+    .populate('service', 'serviceName durationMinutes');
+
+  if (!ticket) {
+    res.status(404);
+    throw new Error('Ticket not found');
+  }
+
+  if (req.user.role === USER_ROLES.CUSTOMER) {
+    if (!ticket.customer || ticket.customer.toString() !== req.user.id) {
+      res.status(403);
+      throw new Error('Access denied. You can only view your own tickets.');
+    }
+  } else {
+    await verifyBusinessAndBranchAccess(ticket.business._id, ticket.branch._id, req.user, res);
+  }
+
+  let position = null;
+  let estimatedWaitMinutes = ticket.estimatedWaitMinutes;
+  if (ticket.status === TICKET_STATUSES.WAITING && ticket.queue) {
+    const [ahead, avgMinutes] = await Promise.all([
+      QueueTicket.countDocuments({
+        queue: ticket.queue._id,
+        status: TICKET_STATUSES.WAITING,
+        sequenceNumber: { $lt: ticket.sequenceNumber },
+      }),
+      getEffectiveAvgServiceMinutes(ticket.queue),
+    ]);
+    position = ahead + 1;
+    estimatedWaitMinutes = ahead * avgMinutes;
+  }
+
+  const qrPayload = JSON.stringify({
+    ticketId: ticket._id.toString(),
+    ticketNumber: ticket.ticketNumber,
+    queueId: ticket.queue?._id?.toString(),
+    business: ticket.business?.businessName,
+    branch: ticket.branch?.branchName,
+  });
+  const qrCodeDataUrl = await QRCode.toDataURL(qrPayload, {
+    width: 220,
+    margin: 1,
+  });
+
+  return res.status(200).json({
+    status: 'success',
+    ticket: {
+      ...ticket.toJSON(),
+      position,
+      estimatedWaitMinutes,
+      qrCodeDataUrl,
+    },
   });
 });

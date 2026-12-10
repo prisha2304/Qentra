@@ -59,6 +59,10 @@ const appointmentSchema = new mongoose.Schema(
       default: '',
       maxlength: 500,
     },
+    isDemo: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

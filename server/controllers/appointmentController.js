@@ -720,3 +720,67 @@ export const updateAppointmentStatus = asyncHandler(async (req, res) => {
     appointment,
   });
 });
+
+/**
+ * GET /api/appointments/:appointmentId/confirmation
+ * Download an .ics calendar & booking confirmation file for an owned appointment.
+ */
+export const downloadAppointmentConfirmation = asyncHandler(async (req, res) => {
+  const { appointmentId } = req.params;
+  if (!mongoose.isValidObjectId(appointmentId)) {
+    res.status(400);
+    throw new Error('Invalid appointment ID');
+  }
+
+  const appointment = await Appointment.findById(appointmentId)
+    .populate('business', 'businessName')
+    .populate('branch', 'branchName address city state country')
+    .populate('service', 'serviceName durationMinutes price');
+
+  if (!appointment) {
+    res.status(404);
+    throw new Error('Appointment not found');
+  }
+
+  if (
+    req.user.role === USER_ROLES.CUSTOMER &&
+    appointment.customer.toString() !== req.user.id
+  ) {
+    res.status(403);
+    throw new Error('Access denied.');
+  }
+
+  const formatIcsDate = (d) =>
+    d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+
+  const locationStr = [
+    appointment.branch?.branchName,
+    appointment.branch?.address,
+    appointment.branch?.city,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const icsContent = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Qentra//Appointment Confirmation//EN',
+    'BEGIN:VEVENT',
+    `UID:${appointment._id}@qentra.local`,
+    `DTSTAMP:${formatIcsDate(new Date())}`,
+    `DTSTART:${formatIcsDate(appointment.startTime)}`,
+    `DTEND:${formatIcsDate(appointment.endTime)}`,
+    `SUMMARY:${appointment.service?.serviceName || 'Appointment'} - ${appointment.business?.businessName || 'Qentra'}`,
+    `DESCRIPTION:Status: ${appointment.status} | Duration: ${appointment.service?.durationMinutes || ''} min`,
+    `LOCATION:${locationStr}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="qentra-appointment-${appointment._id}.ics"`
+  );
+  return res.status(200).send(icsContent);
+});

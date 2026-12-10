@@ -4,17 +4,26 @@ import {
   ArrowLeft,
   Calendar,
   Clock,
+  Heart,
   Layers,
   ListOrdered,
   Loader2,
   MapPin,
   Phone,
+  Star,
 } from 'lucide-react';
 import api from '../api/axios';
+import { useAuth } from '../context/authContextValue';
 
 export default function PublicBusinessProfilePage() {
   const { slugOrId } = useParams();
+  const { user, fetchCurrentUser } = useAuth();
   const [data, setData] = useState(null);
+  const [reviewData, setReviewData] = useState({
+    averageRating: 0,
+    reviewCount: 0,
+    reviews: [],
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -22,8 +31,19 @@ export default function PublicBusinessProfilePage() {
     let ignore = false;
     api
       .get(`/public/businesses/${slugOrId}`)
-      .then((res) => {
-        if (!ignore) setData(res.data);
+      .then(async (res) => {
+        if (!ignore) {
+          setData(res.data);
+          const bizId = res.data.business?._id;
+          if (bizId) {
+            try {
+              const revRes = await api.get(`/reviews/business/${bizId}`);
+              if (!ignore) setReviewData(revRes.data);
+            } catch {
+              // ignore
+            }
+          }
+        }
       })
       .catch((err) => {
         if (!ignore) setError(err.response?.data?.message || 'Business not found.');
@@ -35,6 +55,19 @@ export default function PublicBusinessProfilePage() {
       ignore = true;
     };
   }, [slugOrId]);
+
+  const bizId = data?.business?._id;
+  const isFav = Boolean(bizId && (user?.favoriteBusinesses || []).includes(bizId));
+
+  const handleToggleFavorite = async () => {
+    if (!user || !bizId) return;
+    try {
+      await api.post(`/auth/favorites/${bizId}`, {}, { withCredentials: true });
+      await fetchCurrentUser();
+    } catch {
+      // ignore
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -69,12 +102,38 @@ export default function PublicBusinessProfilePage() {
         ) : data?.business && (
           <div className="space-y-8">
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-              <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-                {data.business.category.replace('_', ' ')}
-              </span>
-              <h1 className="mt-1 text-3xl font-bold text-slate-900">
-                {data.business.businessName}
-              </h1>
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+                    {data.business.category.replace('_', ' ')}
+                  </span>
+                  <h1 className="mt-1 text-3xl font-bold text-slate-900">
+                    {data.business.businessName}
+                  </h1>
+                  {reviewData.reviewCount > 0 && (
+                    <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+                      <Star className="h-4 w-4 fill-amber-400 text-amber-500" />
+                      {reviewData.averageRating} ({reviewData.reviewCount} reviews)
+                    </p>
+                  )}
+                </div>
+
+                {user && (
+                  <button
+                    type="button"
+                    onClick={handleToggleFavorite}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                      isFav
+                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Heart className={`h-4 w-4 ${isFav ? 'fill-current' : ''}`} />
+                    {isFav ? 'Saved' : 'Save Favorite'}
+                  </button>
+                )}
+              </div>
+
               <p className="mt-3 text-sm text-slate-600">{data.business.description}</p>
               <div className="mt-4 flex flex-wrap gap-6 text-xs text-slate-500">
                 <span className="inline-flex items-center gap-1.5">
@@ -146,6 +205,40 @@ export default function PublicBusinessProfilePage() {
                   </div>
                 ))}
               </div>
+            </section>
+
+            <section>
+              <h2 className="mb-3 text-lg font-semibold text-slate-900">
+                Customer Reviews ({reviewData.reviewCount})
+              </h2>
+              {reviewData.reviews.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+                  No reviews yet.
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {reviewData.reviews.map((rev) => (
+                    <div
+                      key={rev._id}
+                      className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-900">
+                          {rev.customer?.name || 'Customer'}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-600">
+                          <Star className="h-3.5 w-3.5 fill-amber-400" />
+                          {rev.rating}/5
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-indigo-600">{rev.service?.serviceName}</p>
+                      {rev.comment && (
+                        <p className="mt-2 text-xs text-slate-600">{rev.comment}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           </div>
         )}

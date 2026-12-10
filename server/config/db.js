@@ -13,8 +13,8 @@ const connectDB = async () => {
   }
 
   try {
-    const conn = await mongoose.connect(uri);
-    console.log(`MongoDB connected: ${conn.connection.host}`);
+    const conn = await mongoose.connect(uri, { dbName: 'qentra' });
+    console.log(`MongoDB connected: ${conn.connection.host} (db: ${conn.connection.name})`);
     return conn;
   } catch (error) {
     console.error(`MongoDB connection error: ${error.message}`);

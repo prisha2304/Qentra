@@ -1,9 +1,35 @@
-import Notification from '../models/Notification.js';
+import Notification, { NOTIFICATION_TYPES } from '../models/Notification.js';
+import User from '../models/User.js';
 import { getIO } from '../utils/socketRegistry.js';
 
+const getPreferenceKey = (type) => {
+  if (
+    [
+      NOTIFICATION_TYPES.QUEUE_TICKET_CREATED,
+      NOTIFICATION_TYPES.QUEUE_POSITION_CHANGED,
+      NOTIFICATION_TYPES.CUSTOMER_CALLED,
+    ].includes(type)
+  ) {
+    return 'queueUpdates';
+  }
+  if (
+    [
+      NOTIFICATION_TYPES.APPOINTMENT_BOOKED,
+      NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULED,
+      NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+      NOTIFICATION_TYPES.APPOINTMENT_STATUS_CHANGED,
+    ].includes(type)
+  ) {
+    return 'appointmentUpdates';
+  }
+  if (type === NOTIFICATION_TYPES.STAFF_INVITATION_RECEIVED) {
+    return 'staffInvitations';
+  }
+  return null;
+};
+
 /**
- * Create an in-app notification and emit it in real time if Socket.IO is active.
- * Designed so external providers (email/SMS) can be plugged in here later.
+ * Create an in-app notification (respecting user preferences) and emit in real time.
  */
 export const createNotification = async ({
   recipient,
@@ -13,6 +39,14 @@ export const createNotification = async ({
   metadata = {},
 }) => {
   if (!recipient) return null;
+
+  const prefKey = getPreferenceKey(type);
+  if (prefKey) {
+    const user = await User.findById(recipient).select('notificationPreferences');
+    if (user?.notificationPreferences && user.notificationPreferences[prefKey] === false) {
+      return null;
+    }
+  }
 
   const notification = await Notification.create({
     recipient,

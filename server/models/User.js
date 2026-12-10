@@ -45,6 +45,27 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    phone: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 25,
+    },
+    favoriteBusinesses: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Business',
+      },
+    ],
+    notificationPreferences: {
+      queueUpdates: { type: Boolean, default: true },
+      appointmentUpdates: { type: Boolean, default: true },
+      staffInvitations: { type: Boolean, default: true },
+    },
+    isDemo: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

@@ -8,6 +8,7 @@ import {
   getManagedQueues,
   getMyTickets,
   getQueueTickets,
+  getTicketDetails,
   joinQueue,
   updateTicketStatus,
 } from '../controllers/queueController.js';
@@ -21,6 +22,7 @@ router.use(protect);
 // Customer routes
 router.get('/available', getAvailableQueues);
 router.get('/my-tickets', authorizeRoles(USER_ROLES.CUSTOMER), getMyTickets);
+router.get('/tickets/:ticketId', getTicketDetails);
 router.post('/:queueId/join', authorizeRoles(USER_ROLES.CUSTOMER), joinQueue);
 router.patch('/tickets/:ticketId/cancel', authorizeRoles(USER_ROLES.CUSTOMER), cancelMyTicket);
 

@@ -11,6 +11,7 @@ import {
   LogOut,
   PlusCircle,
   ShieldCheck,
+  User as UserIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/authContextValue';
 import { disconnectSocket } from '../utils/socket';
@@ -158,6 +159,12 @@ export default function AppHeader() {
         </div>
 
         <div className="flex items-center gap-2.5">
+          <NavLink to="/profile" className={navLinkClass}>
+            <span className="inline-flex items-center gap-1.5">
+              <UserIcon className="h-4 w-4" />
+              Profile
+            </span>
+          </NavLink>
           <NotificationBell />
           <button
             type="button"

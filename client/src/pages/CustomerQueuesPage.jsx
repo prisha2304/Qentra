@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
   Clock,
   ListOrdered,
   Loader2,
+  QrCode,
   Ticket,
   XCircle,
 } from 'lucide-react';
@@ -229,15 +231,24 @@ export default function CustomerQueuesPage() {
                                 ~{t.estimatedWaitMinutes ?? 0} min
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              disabled={busyTicketId === tid}
-                              onClick={() => handleCancelTicket(tid)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                            >
-                              <XCircle className="h-3.5 w-3.5" />
-                              Cancel
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <Link
+                                to={`/queues/tickets/${tid}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <QrCode className="h-3.5 w-3.5" />
+                                QR Pass
+                              </Link>
+                              <button
+                                type="button"
+                                disabled={busyTicketId === tid}
+                                onClick={() => handleCancelTicket(tid)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                Cancel
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>

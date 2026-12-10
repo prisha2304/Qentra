@@ -43,6 +43,13 @@ export const protect = asyncHandler(async (req, res, next) => {
     email: user.email,
     role: user.role,
     isActive: user.isActive,
+    phone: user.phone || '',
+    favoriteBusinesses: (user.favoriteBusinesses || []).map((id) => id.toString()),
+    notificationPreferences: user.notificationPreferences || {
+      queueUpdates: true,
+      appointmentUpdates: true,
+      staffInvitations: true,
+    },
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
