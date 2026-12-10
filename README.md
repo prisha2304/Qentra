@@ -2,10 +2,10 @@
 
 **Qentra** is a multi-tenant queue and appointment management SaaS platform built with the MERN stack and Socket.IO for clinics, salons, banks, and diagnostic centres.
 
-## Tech Stack
+## Architecture & Tech Stack
 
-- **Frontend:** React 19, Vite 8, Tailwind CSS v4, React Router, Axios, Lucide React, Socket.IO Client
-- **Backend:** Node.js, Express.js (ES Modules), Mongoose, Socket.IO, JWT (`jsonwebtoken`), `bcryptjs`, `qrcode`
+- **Frontend:** React 19, Vite 8 (with route-level lazy loading), Tailwind CSS v4, React Router, Axios (cookie credentials + 401 session-expiration handling), Lucide React, Socket.IO Client
+- **Backend:** Node.js, Express.js (ES Modules), Mongoose, Socket.IO, JWT (`jsonwebtoken`) in HTTP-only cookies, `bcryptjs`, `qrcode`
 - **Database:** MongoDB Atlas (`qentra` database)
 
 ## Key Features
@@ -16,8 +16,8 @@
 - **Virtual & Walk-In Queue Intelligence:** Atomic ticket numbering, live position & historical wait-time estimation, load indicators (`LOW`, `MODERATE`, `HIGH`), capacity limits, pause/resume, priority support, ticket transfers, and scannable QR digital passes.
 - **Timezone-Safe Appointment Scheduling:** IANA timezone conversion (`Intl.DateTimeFormat`), buffer time, advance booking/cancellation/rescheduling deadlines, staff availability checks, overlap prevention, and `.ics` calendar downloads.
 - **Real-Time Updates & Notifications:** Authenticated Socket.IO rooms scoped by user, queue, and branch, plus in-app notification bell with user preferences and automated reminders.
-- **Analytics & CSV Exports:** Real database-backed queue/appointment/retention analytics and formula-safe CSV exports for appointments, queues, and branches.
-- **Customer Discovery & Trust:** Public business directory with search/category/pagination, favorite businesses & services, personalized recommendations, and appointment-verified reviews with owner responses.
+- **Analytics & CSV Exports:** Database-backed queue/appointment/retention analytics and formula-safe CSV exports for appointments, queues, and branches.
+- **Customer Discovery & Trust:** Public business directory with debounced search/category/pagination, favorite businesses & services, personalized recommendations, and appointment-verified reviews with owner responses.
 
 ## Local Setup
 
@@ -27,7 +27,7 @@
 
 ### 1. Configure Environment Variables
 
-Copy `server/.env.example` to `server/.env` and fill in your values:
+Copy `server/.env.example` to `server/.env` and fill in your values (placeholders shown below):
 
 ```env
 PORT=5000
@@ -36,23 +36,38 @@ MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/qentra?ret
 CLIENT_URL=http://localhost:5173
 JWT_SECRET=<your_random_secret>
 JWT_EXPIRES_IN=7d
+
+# Optional: used only by `npm run seed:admin` and `npm run reset:admin`
+ADMIN_NAME=Platform Admin
+ADMIN_EMAIL=admin@qentra.example
+ADMIN_PASSWORD=<change_me>
+
+# Optional: password for seeded demo accounts (`npm run seed:demo`)
 DEMO_PASSWORD=QentraDemo123!
+```
+
+Optional frontend environment override (`client/.env`, defaults to `http://localhost:5000/api`):
+
+```env
+VITE_API_URL=http://localhost:5000/api
 ```
 
 ### 2. Install Dependencies
 
 ```powershell
-cd e:\Qentra\server
+cd server
 npm install
 
-cd e:\Qentra\client
+cd ../client
 npm install
 ```
 
-### 3. Seed Realistic Demo Data (Optional, Safe & Repeatable)
+### 3. Database Setup & Demo Seeding
+
+Seed realistic demo data safely and idempotently into the `qentra` database:
 
 ```powershell
-cd e:\Qentra\server
+cd server
 npm run seed:demo
 ```
 
@@ -62,17 +77,79 @@ To remove only demo-owned records (`isDemo: true`) without touching manually cre
 npm run seed:demo:reset
 ```
 
-### 4. Start Development Servers
+To create or reset a standalone Platform Admin from `server/.env`:
+
+```powershell
+npm run seed:admin
+npm run reset:admin
+```
+
+### 4. Demo Accounts
+
+Seeded demo accounts use the password configured in `DEMO_PASSWORD` (default `QentraDemo123!`):
+- **Platform Admin:** `admin.demo@qentra-demo.local`
+- **Business Owners:** `owner1.demo@qentra-demo.local` through `owner4.demo@qentra-demo.local`
+- **Business Staff:** `staff1.demo@qentra-demo.local` through `staff12.demo@qentra-demo.local`
+- **Customers:** `customer1.demo@qentra-demo.local` through `customer35.demo@qentra-demo.local`
+
+See [Demo Guide & Accounts](docs/DEMO_GUIDE.md) for business/branch assignments and walkthrough scenarios.
+
+### 5. Start Development Servers
 
 ```powershell
 # Terminal 1 — Backend (http://localhost:5000)
-cd e:\Qentra\server
+cd server
 npm run dev
 
 # Terminal 2 — Frontend (http://localhost:5173)
-cd e:\Qentra\client
+cd client
 npm run dev
 ```
+
+For production server execution:
+
+```powershell
+cd server
+npm start
+```
+
+### 6. Testing & Verification Commands
+
+```powershell
+# Backend End-to-End Integration Suite (runs against qentra, cleans up ephemeral test records)
+cd server
+npm run test:e2e
+
+# Frontend Lint & Production Build
+cd client
+npm run lint
+npm run build
+```
+
+## API & Role Overview
+
+| Route Prefix | Purpose | Primary Roles |
+| --- | --- | --- |
+| `/api/health` | Server and MongoDB health status | Public |
+| `/api/auth` | Register, login, logout, current user, profile, favorites | Public / Authenticated |
+| `/api/public` | Approved business directory & public profiles | Public |
+| `/api/businesses` | Business CRUD, branches, services, staff management & workload | `BUSINESS_OWNER` |
+| `/api/staff` | Invitation acceptance & staff schedule/leave views | `BUSINESS_STAFF` |
+| `/api/queues` | Available queues, customer join/cancel, walk-ins, call-next, status, transfer | `CUSTOMER`, `BUSINESS_OWNER`, `BUSINESS_STAFF` |
+| `/api/appointments` | Slot generation, booking, reschedule, cancel, `.ics` download, management | `CUSTOMER`, `BUSINESS_OWNER`, `BUSINESS_STAFF` |
+| `/api/analytics` | Business analytics & CSV exports | `BUSINESS_OWNER` |
+| `/api/reviews` | Public business reviews, verified customer reviews, owner responses | Public / `CUSTOMER` / `BUSINESS_OWNER` |
+| `/api/notifications` | In-app notifications & read status | Authenticated |
+| `/api/dashboard` | Role-specific dashboard summaries | Authenticated |
+| `/api/customer` | Customer visit insights & service recommendations | `CUSTOMER` |
+| `/api/audit-logs` | Paginated tenant/platform audit logs | `BUSINESS_OWNER`, `PLATFORM_ADMIN` |
+| `/api/admin` | Platform overview, business approvals, rejections, suspension/reactivation | `PLATFORM_ADMIN` |
+
+## Current Project Limitations
+
+- **Rate Limiting Scope:** Auth rate limiting (`securityMiddleware.js`) uses an in-memory per-IP store, suitable for single-instance local/demo deployments (multi-instance production scaling would require a shared store such as Redis).
+- **Browser Automation:** No automated Playwright/Cypress browser test suite is included; frontend UI flows are verified via `oxlint`, `vite build`, and manual browser testing.
+- **External Providers:** Paid SMS, email delivery, and payment gateways are intentionally omitted; notifications are delivered in-app and via Socket.IO.
 
 ## Documentation
 
