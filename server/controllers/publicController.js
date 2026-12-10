@@ -106,17 +106,39 @@ export const getPublicBusinessProfile = asyncHandler(async (req, res) => {
     throw new Error('Business not found');
   }
 
-  const [branches, services, queues] = await Promise.all([
+  const [branches, rawServices] = await Promise.all([
     Branch.find({ business: business._id, isActive: true }).select(
       'branchName address city state country contactNumber timezone useBusinessHours operatingHours holidays temporaryClosure'
     ),
     Service.find({ business: business._id, isActive: true })
-      .populate('branch', 'branchName city')
+      .populate('branch', 'branchName city isActive')
       .select('branch serviceName description durationMinutes price'),
-    Queue.find({ business: business._id, isActive: true })
-      .populate('branch', 'branchName city')
-      .select('branch name averageServiceMinutes'),
   ]);
+
+  const activeBranchIds = branches.map((b) => b._id);
+  const activeBranchIdSet = new Set(activeBranchIds.map((id) => id.toString()));
+  const services = rawServices.filter(
+    (s) => !s.branch || activeBranchIdSet.has(s.branch._id.toString())
+  );
+
+  const rawQueues = await Queue.find({
+    business: business._id,
+    branch: { $in: activeBranchIds },
+    isActive: true,
+    name: { $not: /^E2E Queue \d+$/i },
+  })
+    .populate('branch', 'branchName city')
+    .populate('service', 'serviceName isActive branch')
+    .select('branch service name averageServiceMinutes isPaused maxActiveTickets');
+
+  const queues = rawQueues.filter((q) => {
+    if (!q.service) return true;
+    if (!q.service.isActive) return false;
+    if (q.service.branch && q.service.branch.toString() !== q.branch._id.toString()) {
+      return false;
+    }
+    return true;
+  });
 
   return res.status(200).json({
     status: 'success',

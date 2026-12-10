@@ -1,8 +1,10 @@
 import mongoose from 'mongoose';
-import Appointment from '../models/Appointment.js';
+import Appointment, { APPOINTMENT_STATUSES } from '../models/Appointment.js';
+import AuditLog from '../models/AuditLog.js';
 import Branch from '../models/Branch.js';
 import Business, { APPROVAL_STATUSES } from '../models/Business.js';
-import QueueTicket from '../models/QueueTicket.js';
+import Queue from '../models/Queue.js';
+import QueueTicket, { TICKET_STATUSES } from '../models/QueueTicket.js';
 import StaffMembership, { STAFF_STATUSES } from '../models/StaffMembership.js';
 import User, { USER_ROLES } from '../models/User.js';
 import { recordAuditLog } from '../services/auditService.js';
@@ -39,47 +41,157 @@ const formatAdminBusiness = (business) => ({
 });
 
 /**
- * GET /api/admin/overview
- * Platform-wide aggregate operational metrics.
+ * GET /api/admin/overview?days=14
+ * Platform-wide aggregate operational metrics, daily activity series, recent businesses, and health.
  */
 export const getPlatformOverview = asyncHandler(async (req, res) => {
+  const requestedDays = Number(req.query.days);
+  const days = [7, 14, 30].includes(requestedDays) ? requestedDays : 14;
+
+  const now = new Date();
+  const rangeStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1), 0, 0, 0, 0)
+  );
+  const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+
+  const dailyPipeline = (dateField = 'createdAt') => [
+    { $match: { [dateField]: { $gte: rangeStart } } },
+    {
+      $group: {
+        _id: { $dateToString: { format: '%Y-%m-%d', date: `$${dateField}`, timezone: 'UTC' } },
+        count: { $sum: 1 },
+      },
+    },
+  ];
+
   const [
+    totalUsers,
     totalCustomers,
     totalBusinesses,
     pendingBusinesses,
     approvedBusinesses,
     rejectedBusinesses,
     suspendedBusinesses,
+    activeBusinesses,
     totalBranches,
     activeStaffCount,
+    totalQueues,
+    activeQueues,
     totalTickets,
+    waitingTickets,
     totalAppointments,
+    pendingAppointments,
+    recentAuditCount24h,
+    recentBusinessesRaw,
+    userSeries,
+    bizSeries,
+    apptSeries,
+    ticketSeries,
   ] = await Promise.all([
+    User.countDocuments(),
     User.countDocuments({ role: USER_ROLES.CUSTOMER }),
     Business.countDocuments(),
     Business.countDocuments({ approvalStatus: APPROVAL_STATUSES.PENDING }),
     Business.countDocuments({ approvalStatus: APPROVAL_STATUSES.APPROVED }),
     Business.countDocuments({ approvalStatus: APPROVAL_STATUSES.REJECTED }),
     Business.countDocuments({ isSuspended: true }),
+    Business.countDocuments({
+      approvalStatus: APPROVAL_STATUSES.APPROVED,
+      isActive: true,
+      isSuspended: { $ne: true },
+    }),
     Branch.countDocuments(),
     StaffMembership.countDocuments({ status: STAFF_STATUSES.ACTIVE }),
+    Queue.countDocuments({ name: { $not: /^E2E Queue \d+$/i } }),
+    Queue.countDocuments({ isActive: true, name: { $not: /^E2E Queue \d+$/i } }),
     QueueTicket.countDocuments(),
+    QueueTicket.countDocuments({ status: TICKET_STATUSES.WAITING }),
     Appointment.countDocuments(),
+    Appointment.countDocuments({ status: APPOINTMENT_STATUSES.PENDING }),
+    AuditLog.countDocuments({ createdAt: { $gte: last24h } }),
+    Business.find()
+      .populate('owner', 'name email')
+      .sort({ createdAt: -1 })
+      .limit(12)
+      .select('businessName slug category approvalStatus isActive isSuspended owner createdAt'),
+    User.aggregate(dailyPipeline('createdAt')),
+    Business.aggregate(dailyPipeline('createdAt')),
+    Appointment.aggregate(dailyPipeline('createdAt')),
+    QueueTicket.aggregate(dailyPipeline('joinedAt')),
   ]);
+
+  const recentBizIds = recentBusinessesRaw.map((b) => b._id);
+  const branchCounts =
+    recentBizIds.length > 0
+      ? await Branch.aggregate([
+          { $match: { business: { $in: recentBizIds } } },
+          { $group: { _id: '$business', count: { $sum: 1 } } },
+        ])
+      : [];
+  const branchCountMap = new Map(branchCounts.map((c) => [c._id.toString(), c.count]));
+
+  const recentBusinesses = recentBusinessesRaw.map((b) => ({
+    id: b._id,
+    businessName: b.businessName,
+    slug: b.slug,
+    category: b.category,
+    approvalStatus: b.approvalStatus,
+    isActive: b.isActive,
+    isSuspended: Boolean(b.isSuspended),
+    owner: b.owner,
+    branchCount: branchCountMap.get(b._id.toString()) || 0,
+    createdAt: b.createdAt,
+  }));
+
+  const toMap = (arr) => new Map(arr.map((x) => [x._id, x.count]));
+  const userMap = toMap(userSeries);
+  const bizMap = toMap(bizSeries);
+  const apptMap = toMap(apptSeries);
+  const ticketMap = toMap(ticketSeries);
+
+  const activitySeries = [];
+  for (let i = 0; i < days; i += 1) {
+    const d = new Date(rangeStart.getTime() + i * 24 * 60 * 60 * 1000);
+    const key = d.toISOString().slice(0, 10);
+    activitySeries.push({
+      date: key,
+      users: userMap.get(key) || 0,
+      businesses: bizMap.get(key) || 0,
+      appointments: apptMap.get(key) || 0,
+      tickets: ticketMap.get(key) || 0,
+    });
+  }
 
   return res.status(200).json({
     status: 'success',
+    days,
     stats: {
+      totalUsers,
       totalCustomers,
       totalBusinesses,
       pendingBusinesses,
       approvedBusinesses,
       rejectedBusinesses,
       suspendedBusinesses,
+      activeBusinesses,
       totalBranches,
       activeStaffCount,
+      totalQueues,
+      activeQueues,
       totalTickets,
+      waitingTickets,
       totalAppointments,
+      pendingAppointments,
+      recentAuditCount24h,
+    },
+    activitySeries,
+    recentBusinesses,
+    health: {
+      apiStatus: 'ok',
+      database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+      activeBusinesses,
+      activeQueues,
+      recentAuditCount24h,
     },
   });
 });

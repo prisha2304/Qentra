@@ -345,11 +345,21 @@ export const getAvailableQueues = asyncHandler(async (req, res) => {
     return res.status(200).json({ status: 'success', queues: [] });
   }
 
-  const queues = await Queue.find(filter)
+  const rawQueues = await Queue.find(filter)
     .populate('business', 'businessName category')
     .populate('branch', 'branchName city address')
-    .populate('service', 'serviceName durationMinutes price')
+    .populate('service', 'serviceName durationMinutes price isActive branch')
     .sort({ createdAt: -1 });
+
+  const queues = rawQueues.filter((q) => {
+    if (!q.branch) return false;
+    if (!q.service) return true;
+    if (!q.service.isActive) return false;
+    if (q.service.branch && q.service.branch.toString() !== q.branch._id.toString()) {
+      return false;
+    }
+    return true;
+  });
 
   const queueIds = queues.map((q) => q._id);
   const counts = await QueueTicket.aggregate([
@@ -1096,7 +1106,7 @@ export const transferTicket = asyncHandler(async (req, res) => {
     throw new Error('Target queue must be different from source queue');
   }
 
-  const [sourceQueue, targetQueue, ticket] = await Promise.all([
+  const [sourceQueue, targetQueue, existingTicket] = await Promise.all([
     Queue.findById(queueId),
     Queue.findById(targetQueueId),
     QueueTicket.findOne({ _id: ticketId, queue: queueId }),
@@ -1117,40 +1127,114 @@ export const transferTicket = asyncHandler(async (req, res) => {
     requiredPermission: 'canManageQueues',
   });
 
-  if (!ticket || ticket.status !== TICKET_STATUSES.WAITING) {
-    res.status(400);
-    throw new Error('Only WAITING tickets can be transferred');
+  if (!existingTicket) {
+    res.status(404);
+    throw new Error('Ticket not found in source queue');
   }
 
-  // Cancel in source queue and issue in target queue atomically
-  ticket.status = TICKET_STATUSES.CANCELLED;
-  ticket.completedAt = new Date();
-  await ticket.save();
+  const transferableStatuses = [TICKET_STATUSES.WAITING, TICKET_STATUSES.CALLED];
+  if (!transferableStatuses.includes(existingTicket.status)) {
+    res.status(400);
+    throw new Error(
+      `Only WAITING or CALLED tickets can be transferred (current status: ${existingTicket.status})`
+    );
+  }
+
+  // Validate target queue branch, paused state, and capacity BEFORE modifying source ticket
+  const targetBranch = await Branch.findOne({
+    _id: targetQueue.branch,
+    business: targetQueue.business,
+    isActive: true,
+  }).select('_id branchName');
+  if (!targetBranch) {
+    res.status(400);
+    throw new Error('Target queue branch is inactive or unavailable');
+  }
+
+  if (targetQueue.isPaused) {
+    res.status(400);
+    throw new Error('Cannot transfer to a paused queue');
+  }
+
+  if (targetQueue.maxActiveTickets > 0) {
+    const targetWaiting = await QueueTicket.countDocuments({
+      queue: targetQueue._id,
+      status: TICKET_STATUSES.WAITING,
+    });
+    if (targetWaiting >= targetQueue.maxActiveTickets) {
+      res.status(409);
+      throw new Error('Target queue is currently at full capacity');
+    }
+  }
+
+  // Atomically claim the source ticket so concurrent transfers cannot duplicate
+  const claimedTicket = await QueueTicket.findOneAndUpdate(
+    {
+      _id: ticketId,
+      queue: queueId,
+      status: { $in: transferableStatuses },
+    },
+    {
+      $set: {
+        status: TICKET_STATUSES.CANCELLED,
+        completedAt: new Date(),
+      },
+    },
+    { new: true }
+  );
+
+  if (!claimedTicket) {
+    res.status(409);
+    throw new Error('Ticket was already updated or transferred');
+  }
 
   const { ticket: newTicket, position } = await issueTicketAtomic({
     queueId: targetQueue._id.toString(),
-    customerId: ticket.customer ? ticket.customer.toString() : null,
-    walkInName: ticket.walkInName,
-    serviceId: ticket.service,
+    customerId: claimedTicket.customer ? claimedTicket.customer.toString() : null,
+    walkInName: claimedTicket.walkInName,
+    serviceId: targetQueue.service || claimedTicket.service,
+    priority: claimedTicket.priority || 0,
     transferredFromQueue: sourceQueue._id,
     res,
   });
 
-  await recordAuditLog({
-    actor: req.user.id,
-    actorRole: req.user.role,
-    action: 'QUEUE_TICKET_TRANSFERRED',
-    entityType: 'QueueTicket',
-    entityId: newTicket._id,
-    business: sourceQueue.business,
-    branch: targetQueue.branch,
-    metadata: {
-      fromQueue: sourceQueue._id.toString(),
-      toQueue: targetQueue._id.toString(),
-      oldTicketNumber: ticket.ticketNumber,
-      newTicketNumber: newTicket.ticketNumber,
-    },
-  });
+  await Promise.all([
+    recordAuditLog({
+      actor: req.user.id,
+      actorRole: req.user.role,
+      action: 'QUEUE_TICKET_TRANSFERRED',
+      entityType: 'QueueTicket',
+      entityId: newTicket._id,
+      business: sourceQueue.business,
+      branch: targetQueue.branch,
+      metadata: {
+        fromQueue: sourceQueue._id.toString(),
+        toQueue: targetQueue._id.toString(),
+        fromBranch: sourceQueue.branch.toString(),
+        toBranch: targetQueue.branch.toString(),
+        oldTicketId: claimedTicket._id.toString(),
+        oldTicketNumber: claimedTicket.ticketNumber,
+        newTicketNumber: newTicket.ticketNumber,
+        previousStatus: existingTicket.status,
+      },
+    }),
+    ...(claimedTicket.customer
+      ? [
+          createNotification({
+            recipient: claimedTicket.customer,
+            type: NOTIFICATION_TYPES.QUEUE_TICKET_CREATED,
+            title: `Ticket transferred: ${newTicket.ticketNumber}`,
+            message: `Your ticket ${claimedTicket.ticketNumber} was transferred to ${targetQueue.name} (${targetBranch.branchName}). New position: #${position}.`,
+            metadata: {
+              ticketId: newTicket._id.toString(),
+              queueId: targetQueue._id.toString(),
+              fromQueueId: sourceQueue._id.toString(),
+            },
+            dedupeKey: `ticket-transfer:${newTicket._id}`,
+          }),
+        ]
+      : []),
+  ]);
 
   await emitQueueSnapshot(sourceQueue);
 

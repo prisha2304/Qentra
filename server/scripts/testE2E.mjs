@@ -491,16 +491,22 @@ try {
   // =========================================================================
   let suspendedBizId = null;
   await runTest('Admin: overview, search, approve, reject, suspend, reactivate & role checks', async () => {
-    const [ov, searchRes, ownerDenied] = await Promise.all([
-      apiReq('/api/admin/overview', { cookie: admin.cookie }),
+    const [ov, searchRes, ownerDenied, custDenied] = await Promise.all([
+      apiReq('/api/admin/overview?days=14', { cookie: admin.cookie }),
       apiReq('/api/admin/businesses?search=CarePoint', { cookie: admin.cookie }),
       apiReq('/api/admin/overview', { cookie: owner1.cookie }),
+      apiReq('/api/admin/overview', { cookie: customer1.cookie }),
     ]);
     assert.equal(ov.status, 200);
     assert.ok(ov.data.stats.totalBusinesses >= 4);
+    assert.ok(typeof ov.data.stats.pendingAppointments === 'number');
+    assert.equal(ov.data.activitySeries.length, 14);
+    assert.ok(ov.data.recentBusinesses.length >= 1);
+    assert.equal(ov.data.health.database, 'connected');
     assert.equal(searchRes.status, 200);
     assert.ok(searchRes.data.businesses.length >= 1);
     assert.equal(ownerDenied.status, 403);
+    assert.equal(custDenied.status, 403);
 
     // Ephemeral business lifecycle: register -> approve -> suspend -> verify blocked -> reactivate
     const tempOwner = await registerTempUser('BUSINESS_OWNER', 'adminflow');
@@ -752,6 +758,214 @@ try {
     ]);
     assert.equal(bViewsA.status, 403);
     assert.equal(bCancelsA.status, 403);
+  });
+
+  await runTest('Queue Transfer: WAITING/CALLED succeed; terminal/paused/full/same/cross-biz/concurrent rejected', async () => {
+    // Create 2 ephemeral queues under CarePoint (one open, one paused, one full cap=1)
+    const [srcQRes, tgtQRes, pausedQRes, fullQRes] = await Promise.all([
+      apiReq('/api/queues', {
+        method: 'POST',
+        cookie: owner1.cookie,
+        body: {
+          businessId: carePointId,
+          branchId: cpBranchId,
+          serviceId: cpServiceId,
+          name: `E2E Queue ${runId}`,
+          averageServiceMinutes: 10,
+        },
+      }),
+      apiReq('/api/queues', {
+        method: 'POST',
+        cookie: owner1.cookie,
+        body: {
+          businessId: carePointId,
+          branchId: cpBranchId,
+          serviceId: cpServiceId,
+          name: `E2E Queue ${runId + 1}`,
+          averageServiceMinutes: 10,
+        },
+      }),
+      apiReq('/api/queues', {
+        method: 'POST',
+        cookie: owner1.cookie,
+        body: {
+          businessId: carePointId,
+          branchId: cpBranchId,
+          serviceId: cpServiceId,
+          name: `E2E Queue ${runId + 2}`,
+          averageServiceMinutes: 10,
+          isPaused: true,
+        },
+      }),
+      apiReq('/api/queues', {
+        method: 'POST',
+        cookie: owner1.cookie,
+        body: {
+          businessId: carePointId,
+          branchId: cpBranchId,
+          serviceId: cpServiceId,
+          name: `E2E Queue ${runId + 3}`,
+          averageServiceMinutes: 10,
+          maxActiveTickets: 1,
+        },
+      }),
+    ]);
+    assert.equal(srcQRes.status, 201);
+    assert.equal(tgtQRes.status, 201);
+    assert.equal(pausedQRes.status, 201);
+    assert.equal(fullQRes.status, 201);
+
+    const srcQId = getId(srcQRes.data.queue);
+    const tgtQId = getId(tgtQRes.data.queue);
+    const pausedQId = getId(pausedQRes.data.queue);
+    const fullQId = getId(fullQRes.data.queue);
+    createdQueueIds.push(srcQId, tgtQId, pausedQId, fullQId);
+
+    // Apply paused and maxActiveTickets settings via settings endpoint
+    const [pauseSet, capSet] = await Promise.all([
+      apiReq(`/api/queues/${pausedQId}/settings`, {
+        method: 'PATCH',
+        cookie: owner1.cookie,
+        body: { isPaused: true },
+      }),
+      apiReq(`/api/queues/${fullQId}/settings`, {
+        method: 'PATCH',
+        cookie: owner1.cookie,
+        body: { maxActiveTickets: 1 },
+      }),
+    ]);
+    assert.equal(pauseSet.status, 200);
+    assert.equal(capSet.status, 200);
+
+    // Fill fullQId to capacity 1
+    const fillRes = await apiReq(`/api/queues/${fullQId}/walk-in`, {
+      method: 'POST',
+      cookie: owner1.cookie,
+      body: { walkInName: 'Filler' },
+    });
+    assert.equal(fillRes.status, 201);
+    createdTicketIds.push(getId(fillRes.data.ticket));
+
+    // Add 2 WAITING tickets in srcQId
+    const [w1, w2, w3, w4, w5] = await Promise.all([
+      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W1' } }),
+      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W2' } }),
+      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W3' } }),
+      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W4' } }),
+      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W5' } }),
+    ]);
+    const t1Id = getId(w1.data.ticket);
+    const t2Id = getId(w2.data.ticket);
+    const t3Id = getId(w3.data.ticket);
+    const t4Id = getId(w4.data.ticket);
+    const t5Id = getId(w5.data.ticket);
+    createdTicketIds.push(t1Id, t2Id, t3Id, t4Id, t5Id);
+
+    // 1. Same queue, paused queue, full queue rejected (and t1 remains WAITING!)
+    const [sameRes, pausedRes, fullRes] = await Promise.all([
+      apiReq(`/api/queues/${srcQId}/tickets/${t1Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: srcQId } }),
+      apiReq(`/api/queues/${srcQId}/tickets/${t1Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: pausedQId } }),
+      apiReq(`/api/queues/${srcQId}/tickets/${t1Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: fullQId } }),
+    ]);
+    assert.equal(sameRes.status, 400, `sameRes: ${sameRes.status}`);
+    assert.equal(pausedRes.status, 400, `pausedRes: ${pausedRes.status}`);
+    assert.equal(fullRes.status, 409, `fullRes: ${fullRes.status}`);
+
+    // 2. Cross-business transfer rejected (owner2 queue)
+    const o2Queues = await apiReq('/api/queues/manage', { cookie: owner2.cookie });
+    const o2QId = getId(o2Queues.data.queues[0]);
+    const crossRes = await apiReq(`/api/queues/${srcQId}/tickets/${t1Id}/transfer`, {
+      method: 'POST',
+      cookie: owner1.cookie,
+      body: { targetQueueId: o2QId },
+    });
+    assert.equal(crossRes.status, 403);
+
+    // 3. Valid WAITING transfer + concurrent duplicate submission -> 1 succeeds, 1 rejected
+    const [trA, trB] = await Promise.all([
+      apiReq(`/api/queues/${srcQId}/tickets/${t1Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: tgtQId } }),
+      apiReq(`/api/queues/${srcQId}/tickets/${t1Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: tgtQId } }),
+    ]);
+    const okTransfers = [trA, trB].filter((r) => r.status === 200);
+    assert.equal(okTransfers.length, 1, 'Concurrent transfer must succeed only once');
+    createdTicketIds.push(getId(okTransfers[0].data.ticket));
+
+    // 4. CALLED ticket transfer succeeds
+    const calledRes = await apiReq(`/api/queues/${srcQId}/call-next`, { method: 'POST', cookie: owner1.cookie, body: {} });
+    assert.equal(calledRes.status, 200);
+    const calledId = getId(calledRes.data.ticket);
+    const trCalled = await apiReq(`/api/queues/${srcQId}/tickets/${calledId}/transfer`, {
+      method: 'POST',
+      cookie: owner1.cookie,
+      body: { targetQueueId: tgtQId },
+    });
+    assert.equal(trCalled.status, 200, JSON.stringify(trCalled.data));
+    createdTicketIds.push(getId(trCalled.data.ticket));
+
+    // 5. NO_SHOW, CANCELLED, COMPLETED transfers rejected (400)
+    const [stNs, stCan] = await Promise.all([
+      apiReq(`/api/queues/${srcQId}/tickets/${t3Id}/status`, { method: 'PATCH', cookie: owner1.cookie, body: { status: 'NO_SHOW' } }),
+      apiReq(`/api/queues/${srcQId}/tickets/${t4Id}/status`, { method: 'PATCH', cookie: owner1.cookie, body: { status: 'CANCELLED' } }),
+    ]);
+    assert.equal(stNs.status, 200);
+    assert.equal(stCan.status, 200);
+    const call5 = await apiReq(`/api/queues/${srcQId}/call-next`, { method: 'POST', cookie: owner1.cookie, body: {} });
+    assert.equal(call5.status, 200);
+    const called5Id = getId(call5.data.ticket);
+    const stComp5 = await apiReq(`/api/queues/${srcQId}/tickets/${called5Id}/status`, {
+      method: 'PATCH',
+      cookie: owner1.cookie,
+      body: { status: 'COMPLETED' },
+    });
+    assert.equal(stComp5.status, 200);
+    const [nsTr, canTr, compTr] = await Promise.all([
+      apiReq(`/api/queues/${srcQId}/tickets/${t3Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: tgtQId } }),
+      apiReq(`/api/queues/${srcQId}/tickets/${t4Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: tgtQId } }),
+      apiReq(`/api/queues/${srcQId}/tickets/${called5Id}/transfer`, { method: 'POST', cookie: owner1.cookie, body: { targetQueueId: tgtQId } }),
+    ]);
+    assert.equal(nsTr.status, 400, `nsTr: ${nsTr.status}`);
+    assert.equal(canTr.status, 400, `canTr: ${canTr.status}`);
+    assert.equal(compTr.status, 400, `compTr: ${compTr.status}`);
+  });
+
+  await runTest('Branch Consistency: verify all 4 demo businesses across dashboard & customer discovery', async () => {
+    const ownerEmails = [
+      'owner1.demo@qentra-demo.local',
+      'owner2.demo@qentra-demo.local',
+      'owner3.demo@qentra-demo.local',
+      'owner4.demo@qentra-demo.local',
+    ];
+    const availQRes = await apiReq('/api/queues/available', { cookie: customer1.cookie });
+    assert.equal(availQRes.status, 200);
+    const availQueues = availQRes.data.queues || [];
+
+    for (const email of ownerEmails) {
+      const own = await login(email);
+      const myBiz = await apiReq('/api/businesses/my-businesses', { cookie: own.cookie });
+      assert.equal(myBiz.status, 200);
+      const biz = myBiz.data.businesses[0];
+      const bizId = getId(biz);
+
+      const [brRes, svcRes, pubRes] = await Promise.all([
+        apiReq(`/api/businesses/${bizId}/branches`, { cookie: own.cookie }),
+        apiReq(`/api/businesses/${bizId}/services`, { cookie: own.cookie }),
+        apiReq(`/api/public/businesses/${biz.slug || bizId}`),
+      ]);
+      assert.equal(brRes.status, 200);
+      assert.equal(svcRes.status, 200);
+      assert.equal(pubRes.status, 200);
+
+      const activeBranches = brRes.data.branches.filter((b) => b.isActive);
+      const pubBranchIds = new Set(pubRes.data.branches.map((b) => getId(b)));
+      for (const ab of activeBranches) {
+        assert.ok(pubBranchIds.has(getId(ab)), `Active branch ${ab.branchName} missing from public profile`);
+      }
+
+      const bizQueues = availQueues.filter((q) => getId(q.business) === bizId);
+      for (const q of bizQueues) {
+        assert.ok(pubBranchIds.has(getId(q.branch)), `Queue ${q.name} references invalid/inactive branch`);
+      }
+    }
   });
 
   console.log(`\nE2E SUMMARY: ${passed} passed, ${failed} failed`);

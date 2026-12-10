@@ -172,6 +172,11 @@ export const getAvailableSlots = asyncHandler(async (req, res) => {
     throw new Error('Active branch or service not found');
   }
 
+  if (service.branch && service.branch.toString() !== branch._id.toString()) {
+    res.status(400);
+    throw new Error('Selected service is not offered at this branch');
+  }
+
   const business = await Business.findOne({
     _id: branch.business,
     approvalStatus: APPROVAL_STATUSES.APPROVED,
