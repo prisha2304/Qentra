@@ -3,6 +3,8 @@ import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   Building2,
   Calendar,
+  Compass,
+  FileText,
   Layers,
   ListOrdered,
   Loader2,
@@ -57,6 +59,12 @@ export default function AppHeader() {
 
             {user?.role === 'CUSTOMER' && (
               <>
+                <NavLink to="/explore" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Compass className="h-4 w-4" />
+                    Explore
+                  </span>
+                </NavLink>
                 <NavLink to="/queues" className={navLinkClass}>
                   <span className="inline-flex items-center gap-1.5">
                     <ListOrdered className="h-4 w-4" />
@@ -98,6 +106,12 @@ export default function AppHeader() {
                     Appointments
                   </span>
                 </NavLink>
+                <NavLink to="/audit-logs" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <FileText className="h-4 w-4" />
+                    Audit Logs
+                  </span>
+                </NavLink>
               </>
             )}
 
@@ -115,16 +129,30 @@ export default function AppHeader() {
                     Appointments
                   </span>
                 </NavLink>
+                <NavLink to="/audit-logs" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <FileText className="h-4 w-4" />
+                    Audit Logs
+                  </span>
+                </NavLink>
               </>
             )}
 
             {user?.role === 'PLATFORM_ADMIN' && (
-              <NavLink to="/admin/businesses" className={navLinkClass}>
-                <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4" />
-                  Business Approvals
-                </span>
-              </NavLink>
+              <>
+                <NavLink to="/admin/businesses" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4" />
+                    Business Approvals
+                  </span>
+                </NavLink>
+                <NavLink to="/audit-logs" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <FileText className="h-4 w-4" />
+                    Audit Logs
+                  </span>
+                </NavLink>
+              </>
             )}
           </nav>
         </div>

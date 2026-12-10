@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
 import Service from '../models/Service.js';
+import { recordAuditLog } from '../services/auditService.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { findOwnedBusiness } from '../utils/businessAuth.js';
 
@@ -106,6 +107,17 @@ export const createService = asyncHandler(async (req, res) => {
 
   await service.populate('branch', 'branchName city isActive');
 
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'SERVICE_CREATED',
+    entityType: 'Service',
+    entityId: service._id,
+    business: businessId,
+    branch: validBranchId,
+    metadata: { serviceName: service.serviceName },
+  });
+
   return res.status(201).json({
     status: 'success',
     message: 'Service created',
@@ -138,6 +150,17 @@ export const getServiceById = asyncHandler(async (req, res) => {
   const { businessId, serviceId } = req.params;
   const service = await findOwnedService(businessId, serviceId, req.user.id, res);
   await service.populate('branch', 'branchName city isActive');
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'SERVICE_CREATED',
+    entityType: 'Service',
+    entityId: service._id,
+    business: businessId,
+    branch: validBranchId,
+    metadata: { serviceName: service.serviceName },
+  });
 
   return res.status(200).json({
     status: 'success',
@@ -192,6 +215,28 @@ export const updateService = asyncHandler(async (req, res) => {
   await service.save();
   await service.populate('branch', 'branchName city isActive');
 
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'SERVICE_UPDATED',
+    entityType: 'Service',
+    entityId: service._id,
+    business: businessId,
+    branch: service.branch?._id || null,
+    metadata: { serviceName: service.serviceName },
+  });
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'SERVICE_CREATED',
+    entityType: 'Service',
+    entityId: service._id,
+    business: businessId,
+    branch: validBranchId,
+    metadata: { serviceName: service.serviceName },
+  });
+
   return res.status(200).json({
     status: 'success',
     message: 'Service updated',
@@ -211,6 +256,28 @@ export const deactivateService = asyncHandler(async (req, res) => {
   service.isActive = false;
   await service.save();
   await service.populate('branch', 'branchName city isActive');
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'SERVICE_UPDATED',
+    entityType: 'Service',
+    entityId: service._id,
+    business: businessId,
+    branch: service.branch?._id || null,
+    metadata: { serviceName: service.serviceName },
+  });
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'SERVICE_CREATED',
+    entityType: 'Service',
+    entityId: service._id,
+    business: businessId,
+    branch: validBranchId,
+    metadata: { serviceName: service.serviceName },
+  });
 
   return res.status(200).json({
     status: 'success',

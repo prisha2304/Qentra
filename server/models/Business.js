@@ -14,6 +14,48 @@ export const BUSINESS_CATEGORIES = [
   'OTHER',
 ];
 
+export const WEEKDAYS = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+];
+
+const timeStringValidator = {
+  validator(v) {
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  },
+  message: 'Time must be in HH:MM 24-hour format',
+};
+
+export const dayScheduleSchema = new mongoose.Schema(
+  {
+    isOpen: { type: Boolean, default: true },
+    openTime: { type: String, default: '09:00', validate: timeStringValidator },
+    closeTime: { type: String, default: '18:00', validate: timeStringValidator },
+    breaks: [
+      {
+        startTime: { type: String, required: true, validate: timeStringValidator },
+        endTime: { type: String, required: true, validate: timeStringValidator },
+      },
+    ],
+  },
+  { _id: false }
+);
+
+export const defaultOperatingHours = () => ({
+  monday: { isOpen: true, openTime: '09:00', closeTime: '18:00', breaks: [] },
+  tuesday: { isOpen: true, openTime: '09:00', closeTime: '18:00', breaks: [] },
+  wednesday: { isOpen: true, openTime: '09:00', closeTime: '18:00', breaks: [] },
+  thursday: { isOpen: true, openTime: '09:00', closeTime: '18:00', breaks: [] },
+  friday: { isOpen: true, openTime: '09:00', closeTime: '18:00', breaks: [] },
+  saturday: { isOpen: true, openTime: '09:00', closeTime: '18:00', breaks: [] },
+  sunday: { isOpen: true, openTime: '09:00', closeTime: '18:00', breaks: [] },
+});
+
 const businessSchema = new mongoose.Schema(
   {
     businessName: {
@@ -103,6 +145,32 @@ const businessSchema = new mongoose.Schema(
       trim: true,
       maxlength: [20, 'Postal code cannot exceed 20 characters'],
     },
+    timezone: {
+      type: String,
+      default: 'UTC',
+      trim: true,
+    },
+    operatingHours: {
+      monday: { type: dayScheduleSchema, default: () => ({}) },
+      tuesday: { type: dayScheduleSchema, default: () => ({}) },
+      wednesday: { type: dayScheduleSchema, default: () => ({}) },
+      thursday: { type: dayScheduleSchema, default: () => ({}) },
+      friday: { type: dayScheduleSchema, default: () => ({}) },
+      saturday: { type: dayScheduleSchema, default: () => ({}) },
+      sunday: { type: dayScheduleSchema, default: () => ({}) },
+    },
+    bookingPolicies: {
+      slotIntervalMinutes: { type: Number, default: 30, min: 5, max: 120 },
+      bufferMinutes: { type: Number, default: 0, min: 0, max: 120 },
+      minAdvanceMinutes: { type: Number, default: 0, min: 0, max: 10080 },
+      maxAdvanceDays: { type: Number, default: 60, min: 1, max: 365 },
+      cancellationDeadlineMinutes: { type: Number, default: 0, min: 0, max: 10080 },
+      reschedulingDeadlineMinutes: { type: Number, default: 0, min: 0, max: 10080 },
+    },
+    defaultQueueSettings: {
+      ticketPrefix: { type: String, default: 'Q', uppercase: true, trim: true, maxlength: 5 },
+      averageServiceMinutes: { type: Number, default: 15, min: 1, max: 240 },
+    },
     owner: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -132,6 +200,25 @@ const businessSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    isSuspended: {
+      type: Boolean,
+      default: false,
+    },
+    suspensionReason: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 500,
+    },
+    suspendedAt: {
+      type: Date,
+      default: null,
+    },
+    suspendedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -152,6 +239,7 @@ const businessSchema = new mongoose.Schema(
 
 businessSchema.index({ owner: 1, createdAt: -1 });
 businessSchema.index({ approvalStatus: 1, createdAt: -1 });
+businessSchema.index({ approvalStatus: 1, isActive: 1, isSuspended: 1 });
 businessSchema.index({ email: 1 });
 
 const Business = mongoose.model('Business', businessSchema);

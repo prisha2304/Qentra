@@ -174,6 +174,18 @@ export default function BusinessDetailsPage() {
                       <Users className="h-3.5 w-3.5 text-indigo-600" />
                       Staff
                     </Link>
+                    <Link
+                      to={`/businesses/${business.id}/settings`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                    >
+                      Settings
+                    </Link>
+                    <Link
+                      to={`/businesses/${business.id}/analytics`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                    >
+                      Analytics
+                    </Link>
                   </div>
                 </div>
               )}

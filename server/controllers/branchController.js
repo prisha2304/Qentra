@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
+import { recordAuditLog } from '../services/auditService.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { findOwnedBusiness } from '../utils/businessAuth.js';
+import { isValidTimeZone } from '../utils/scheduling.js';
 
 const REQUIRED_FIELDS = [
   'branchName',
@@ -20,6 +22,11 @@ const EDITABLE_FIELDS = [
   'country',
   'contactNumber',
   'isActive',
+  'useBusinessHours',
+  'timezone',
+  'operatingHours',
+  'holidays',
+  'temporaryClosure',
 ];
 
 const formatSafeBranch = (branch) => ({
@@ -31,6 +38,11 @@ const formatSafeBranch = (branch) => ({
   state: branch.state,
   country: branch.country,
   contactNumber: branch.contactNumber,
+  useBusinessHours: branch.useBusinessHours,
+  timezone: branch.timezone,
+  operatingHours: branch.operatingHours,
+  holidays: branch.holidays,
+  temporaryClosure: branch.temporaryClosure,
   isActive: branch.isActive,
   createdAt: branch.createdAt,
   updatedAt: branch.updatedAt,
@@ -89,6 +101,17 @@ export const createBranch = asyncHandler(async (req, res) => {
     contactNumber: String(req.body.contactNumber).trim(),
   });
 
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'BRANCH_CREATED',
+    entityType: 'Branch',
+    entityId: branch._id,
+    business: businessId,
+    branch: branch._id,
+    metadata: { branchName: branch.branchName, city: branch.city },
+  });
+
   return res.status(201).json({
     status: 'success',
     message: 'Branch created',
@@ -136,15 +159,42 @@ export const updateBranch = asyncHandler(async (req, res) => {
 
   for (const field of EDITABLE_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(req.body, field)) {
-      if (field === 'isActive') {
-        branch.isActive = Boolean(req.body.isActive);
+      const raw = req.body[field];
+      if (field === 'isActive' || field === 'useBusinessHours') {
+        branch[field] = Boolean(raw);
+      } else if (field === 'timezone') {
+        const tz = String(raw || '').trim();
+        if (tz && !isValidTimeZone(tz)) {
+          res.status(400);
+          throw new Error(`Invalid IANA timezone: ${tz}`);
+        }
+        branch.timezone = tz;
+      } else if (field === 'operatingHours' || field === 'temporaryClosure') {
+        if (raw && typeof raw === 'object') {
+          branch[field] = { ...(branch[field]?.toObject?.() || branch[field] || {}), ...raw };
+        }
+      } else if (field === 'holidays') {
+        if (Array.isArray(raw)) {
+          branch.holidays = raw;
+        }
       } else {
-        branch[field] = String(req.body[field]).trim();
+        branch[field] = String(raw).trim();
       }
     }
   }
 
   await branch.save();
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'BRANCH_UPDATED',
+    entityType: 'Branch',
+    entityId: branch._id,
+    business: businessId,
+    branch: branch._id,
+    metadata: { updatedFields: Object.keys(req.body) },
+  });
 
   return res.status(200).json({
     status: 'success',
@@ -164,6 +214,17 @@ export const deactivateBranch = asyncHandler(async (req, res) => {
 
   branch.isActive = false;
   await branch.save();
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'BRANCH_DEACTIVATED',
+    entityType: 'Branch',
+    entityId: branch._id,
+    business: businessId,
+    branch: branch._id,
+    metadata: { branchName: branch.branchName },
+  });
 
   return res.status(200).json({
     status: 'success',

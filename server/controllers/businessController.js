@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import Business, { APPROVAL_STATUSES, BUSINESS_CATEGORIES } from '../models/Business.js';
+import { recordAuditLog } from '../services/auditService.js';
 import asyncHandler from '../utils/asyncHandler.js';
+import { isValidTimeZone } from '../utils/scheduling.js';
 import { generateUniqueSlug } from '../utils/slug.js';
 
 const REQUIRED_FIELDS = [
@@ -28,6 +30,10 @@ const EDITABLE_FIELDS = [
   'state',
   'country',
   'postalCode',
+  'timezone',
+  'operatingHours',
+  'bookingPolicies',
+  'defaultQueueSettings',
 ];
 
 const RESTRICTED_UPDATE_FIELDS = [
@@ -38,6 +44,10 @@ const RESTRICTED_UPDATE_FIELDS = [
   'reviewedAt',
   'slug',
   'isActive',
+  'isSuspended',
+  'suspensionReason',
+  'suspendedAt',
+  'suspendedBy',
 ];
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -56,12 +66,18 @@ const formatSafeBusiness = (business) => ({
   state: business.state,
   country: business.country,
   postalCode: business.postalCode,
+  timezone: business.timezone,
+  operatingHours: business.operatingHours,
+  bookingPolicies: business.bookingPolicies,
+  defaultQueueSettings: business.defaultQueueSettings,
   owner: business.owner,
   approvalStatus: business.approvalStatus,
   rejectionReason: business.rejectionReason,
   reviewedBy: business.reviewedBy,
   reviewedAt: business.reviewedAt,
   isActive: business.isActive,
+  isSuspended: business.isSuspended,
+  suspensionReason: business.suspensionReason,
   createdAt: business.createdAt,
   updatedAt: business.updatedAt,
 });
@@ -227,6 +243,21 @@ export const updateMyBusiness = asyncHandler(async (req, res) => {
         business.email = String(raw).trim().toLowerCase();
       } else if (field === 'website') {
         business.website = raw ? String(raw).trim() : '';
+      } else if (field === 'timezone') {
+        const tz = String(raw || 'UTC').trim();
+        if (!isValidTimeZone(tz)) {
+          res.status(400);
+          throw new Error(`Invalid IANA timezone: ${tz}`);
+        }
+        business.timezone = tz;
+      } else if (
+        field === 'operatingHours' ||
+        field === 'bookingPolicies' ||
+        field === 'defaultQueueSettings'
+      ) {
+        if (raw && typeof raw === 'object') {
+          business[field] = { ...(business[field]?.toObject?.() || business[field] || {}), ...raw };
+        }
       } else {
         business[field] = String(raw).trim();
       }
@@ -234,6 +265,16 @@ export const updateMyBusiness = asyncHandler(async (req, res) => {
   }
 
   await business.save();
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'BUSINESS_UPDATED',
+    entityType: 'Business',
+    entityId: business._id,
+    business: business._id,
+    metadata: { updatedFields: Object.keys(req.body) },
+  });
 
   return res.status(200).json({
     status: 'success',

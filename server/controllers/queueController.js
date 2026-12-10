@@ -10,6 +10,7 @@ import QueueTicket, {
 import Service from '../models/Service.js';
 import StaffMembership, { STAFF_STATUSES } from '../models/StaffMembership.js';
 import { USER_ROLES } from '../models/User.js';
+import { recordAuditLog } from '../services/auditService.js';
 import { createNotification } from '../services/notificationService.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { verifyBusinessAndBranchAccess } from '../utils/businessAuth.js';
@@ -132,6 +133,17 @@ export const createQueue = asyncHandler(async (req, res) => {
     { path: 'branch', select: 'branchName city' },
     { path: 'service', select: 'serviceName durationMinutes' },
   ]);
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'QUEUE_CREATED',
+    entityType: 'Queue',
+    entityId: queue._id,
+    business: businessId,
+    branch: branch._id,
+    metadata: { name: queue.name },
+  });
 
   return res.status(201).json({
     status: 'success',
@@ -630,6 +642,17 @@ export const updateTicketStatus = asyncHandler(async (req, res) => {
     ticket.completedAt = new Date();
   }
   await ticket.save();
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'QUEUE_TICKET_STATUS_UPDATED',
+    entityType: 'QueueTicket',
+    entityId: ticket._id,
+    business: queue.business,
+    branch: queue.branch,
+    metadata: { ticketNumber: ticket.ticketNumber, status: nextStatus },
+  });
 
   await emitQueueSnapshot(queue);
 

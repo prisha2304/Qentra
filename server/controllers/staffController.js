@@ -4,6 +4,7 @@ import Branch from '../models/Branch.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import StaffMembership, { STAFF_ROLES, STAFF_STATUSES } from '../models/StaffMembership.js';
 import User, { USER_ROLES } from '../models/User.js';
+import { recordAuditLog } from '../services/auditService.js';
 import { createNotification } from '../services/notificationService.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { findOwnedBusiness } from '../utils/businessAuth.js';
@@ -137,6 +138,16 @@ export const inviteStaff = asyncHandler(async (req, res) => {
 
   await membership.populate('assignedBranches', 'branchName city isActive');
 
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'STAFF_INVITED',
+    entityType: 'StaffMembership',
+    entityId: membership._id,
+    business: businessId,
+    metadata: { email: normalizedEmail, staffRole: resolvedRole },
+  });
+
   const existingUser = await User.findOne({ email: normalizedEmail });
   if (existingUser) {
     await createNotification({
@@ -248,6 +259,16 @@ export const updateBusinessStaff = asyncHandler(async (req, res) => {
     { path: 'user', select: 'name email role isActive' },
     { path: 'assignedBranches', select: 'branchName city isActive' },
   ]);
+
+  await recordAuditLog({
+    actor: req.user.id,
+    actorRole: req.user.role,
+    action: 'STAFF_UPDATED',
+    entityType: 'StaffMembership',
+    entityId: membership._id,
+    business: businessId,
+    metadata: { status: membership.status, staffRole: membership.staffRole },
+  });
 
   return res.status(200).json({
     status: 'success',

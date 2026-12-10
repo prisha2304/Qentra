@@ -9,66 +9,43 @@ import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import Service from '../models/Service.js';
 import StaffMembership, { STAFF_STATUSES } from '../models/StaffMembership.js';
 import { USER_ROLES } from '../models/User.js';
+import { recordAuditLog } from '../services/auditService.js';
 import { createNotification } from '../services/notificationService.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { verifyBusinessAndBranchAccess } from '../utils/businessAuth.js';
-
-const BUSINESS_OPEN_HOUR_UTC = 9;
-const BUSINESS_CLOSE_HOUR_UTC = 18;
-
-const validateAppointmentWindow = (startDate, durationMinutes, res) => {
-  if (Number.isNaN(startDate.getTime())) {
-    res.status(400);
-    throw new Error('Invalid startTime date');
-  }
-
-  if (startDate.getTime() <= Date.now()) {
-    res.status(400);
-    throw new Error('Appointment startTime must be in the future');
-  }
-
-  const endDate = new Date(startDate.getTime() + durationMinutes * 60 * 1000);
-  const startDay = startDate.toISOString().slice(0, 10);
-  const endDay = endDate.toISOString().slice(0, 10);
-
-  if (startDay !== endDay) {
-    res.status(400);
-    throw new Error('Appointment must start and end on the same UTC day');
-  }
-
-  const startMinutes = startDate.getUTCHours() * 60 + startDate.getUTCMinutes();
-  const endMinutes = endDate.getUTCHours() * 60 + endDate.getUTCMinutes();
-  const openMinutes = BUSINESS_OPEN_HOUR_UTC * 60;
-  const closeMinutes = BUSINESS_CLOSE_HOUR_UTC * 60;
-
-  if (startMinutes < openMinutes || endMinutes > closeMinutes) {
-    res.status(400);
-    throw new Error(
-      `Appointments must fall within business hours (${String(BUSINESS_OPEN_HOUR_UTC).padStart(
-        2,
-        '0'
-      )}:00–${String(BUSINESS_CLOSE_HOUR_UTC).padStart(2, '0')}:00 UTC)`
-    );
-  }
-
-  return endDate;
-};
+import {
+  parseTimeToMinutes,
+  resolveEffectiveSchedule,
+  validateAppointmentWindow,
+  zonedLocalToUtc,
+} from '../utils/scheduling.js';
 
 const ensureNoOverlap = async ({
   branchId,
   serviceId,
+  staffMemberId = null,
   startDate,
   endDate,
+  bufferMinutes = 0,
   excludeAppointmentId = null,
   res,
 }) => {
+  const bufferMs = (bufferMinutes || 0) * 60 * 1000;
+  const bufferedStart = new Date(startDate.getTime() - bufferMs);
+  const bufferedEnd = new Date(endDate.getTime() + bufferMs);
+
   const overlapFilter = {
     branch: branchId,
-    service: serviceId,
     status: { $in: ACTIVE_APPOINTMENT_STATUSES },
-    startTime: { $lt: endDate },
-    endTime: { $gt: startDate },
+    startTime: { $lt: bufferedEnd },
+    endTime: { $gt: bufferedStart },
   };
+
+  if (staffMemberId) {
+    overlapFilter.$or = [{ service: serviceId }, { staffMember: staffMemberId }];
+  } else {
+    overlapFilter.service = serviceId;
+  }
 
   if (excludeAppointmentId) {
     overlapFilter._id = { $ne: excludeAppointmentId };
@@ -83,25 +60,32 @@ const ensureNoOverlap = async ({
 
 /**
  * GET /api/appointments/browse
- * Public/authenticated browsing of approved businesses with their active branches & services.
  */
 export const browseBookableBusinesses = asyncHandler(async (req, res) => {
   const businesses = await Business.find({
     approvalStatus: APPROVAL_STATUSES.APPROVED,
     isActive: true,
+    isSuspended: { $ne: true },
   })
-    .select('businessName slug category description city state country')
+    .select('businessName slug category description city state country timezone bookingPolicies')
     .sort({ businessName: 1 });
 
   const bizIds = businesses.map((b) => b._id);
 
-  const [branches, services] = await Promise.all([
+  const [branches, services, staffList] = await Promise.all([
     Branch.find({ business: { $in: bizIds }, isActive: true }).select(
-      'business branchName address city state country contactNumber'
+      'business branchName address city state country contactNumber timezone useBusinessHours'
     ),
     Service.find({ business: { $in: bizIds }, isActive: true }).select(
       'business branch serviceName description durationMinutes price'
     ),
+    StaffMembership.find({
+      business: { $in: bizIds },
+      status: STAFF_STATUSES.ACTIVE,
+      user: { $ne: null },
+    })
+      .populate('user', 'name')
+      .select('business user staffRole assignedBranches'),
   ]);
 
   const branchMap = new Map();
@@ -118,6 +102,18 @@ export const browseBookableBusinesses = asyncHandler(async (req, res) => {
     serviceMap.get(key).push(svc);
   }
 
+  const staffMap = new Map();
+  for (const st of staffList) {
+    const key = st.business.toString();
+    if (!staffMap.has(key)) staffMap.set(key, []);
+    staffMap.get(key).push({
+      id: st.user?._id,
+      name: st.user?.name || 'Staff',
+      staffRole: st.staffRole,
+      assignedBranches: st.assignedBranches,
+    });
+  }
+
   return res.status(200).json({
     status: 'success',
     businesses: businesses.map((b) => {
@@ -126,16 +122,17 @@ export const browseBookableBusinesses = asyncHandler(async (req, res) => {
         ...b.toJSON(),
         branches: branchMap.get(id) || [],
         services: serviceMap.get(id) || [],
+        staff: staffMap.get(id) || [],
       };
     }),
   });
 });
 
 /**
- * GET /api/appointments/slots?branchId=...&serviceId=...&date=YYYY-MM-DD
+ * GET /api/appointments/slots?branchId=...&serviceId=...&date=YYYY-MM-DD&staffId=...
  */
 export const getAvailableSlots = asyncHandler(async (req, res) => {
-  const { branchId, serviceId, date } = req.query;
+  const { branchId, serviceId, date, staffId } = req.query;
 
   if (!branchId || !serviceId || !date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
     res.status(400);
@@ -157,57 +154,110 @@ export const getAvailableSlots = asyncHandler(async (req, res) => {
     throw new Error('Active branch or service not found');
   }
 
-  const dayStart = new Date(`${date}T00:00:00.000Z`);
-  const dayEnd = new Date(`${date}T23:59:59.999Z`);
+  const business = await Business.findOne({
+    _id: branch.business,
+    approvalStatus: APPROVAL_STATUSES.APPROVED,
+    isActive: true,
+    isSuspended: { $ne: true },
+  });
 
-  const existingBookings = await Appointment.find({
+  if (!business) {
+    res.status(404);
+    throw new Error('Approved active business not found');
+  }
+
+  const schedule = resolveEffectiveSchedule(business, branch, String(date));
+  if (!schedule.isOpen) {
+    return res.status(200).json({
+      status: 'success',
+      date,
+      timeZone: schedule.timeZone,
+      isOpen: false,
+      closedReason: schedule.reason,
+      durationMinutes: service.durationMinutes,
+      slots: [],
+    });
+  }
+
+  const policies = business.bookingPolicies || {};
+  const intervalMin = policies.slotIntervalMinutes || 30;
+  const bufferMs = (policies.bufferMinutes || 0) * 60 * 1000;
+  const minAdvanceMs = (policies.minAdvanceMinutes || 0) * 60 * 1000;
+  const maxAdvanceMs = (policies.maxAdvanceDays || 60) * 24 * 60 * 60 * 1000;
+
+  const openMin = parseTimeToMinutes(schedule.openTime);
+  const closeMin = parseTimeToMinutes(schedule.closeTime);
+  const dayWindowStart = zonedLocalToUtc(String(date), openMin, schedule.timeZone);
+  const dayWindowEnd = zonedLocalToUtc(String(date), closeMin, schedule.timeZone);
+
+  const bookingQuery = {
     branch: branchId,
-    service: serviceId,
     status: { $in: ACTIVE_APPOINTMENT_STATUSES },
-    startTime: { $gte: dayStart, $lte: dayEnd },
-  }).select('startTime endTime');
+    startTime: { $lt: new Date(dayWindowEnd.getTime() + bufferMs) },
+    endTime: { $gt: new Date(dayWindowStart.getTime() - bufferMs) },
+  };
 
-  const durationMs = service.durationMinutes * 60 * 1000;
-  const stepMs = 30 * 60 * 1000;
-  const openMs = Date.UTC(
-    dayStart.getUTCFullYear(),
-    dayStart.getUTCMonth(),
-    dayStart.getUTCDate(),
-    BUSINESS_OPEN_HOUR_UTC,
-    0,
-    0
-  );
-  const closeMs = Date.UTC(
-    dayStart.getUTCFullYear(),
-    dayStart.getUTCMonth(),
-    dayStart.getUTCDate(),
-    BUSINESS_CLOSE_HOUR_UTC,
-    0,
-    0
-  );
+  if (staffId && mongoose.isValidObjectId(staffId)) {
+    bookingQuery.$or = [{ service: serviceId }, { staffMember: staffId }];
+  } else {
+    bookingQuery.service = serviceId;
+  }
 
+  const existingBookings = await Appointment.find(bookingQuery).select('startTime endTime');
+
+  const durationMin = service.durationMinutes;
   const nowMs = Date.now();
   const slots = [];
 
-  for (let cursor = openMs; cursor + durationMs <= closeMs; cursor += stepMs) {
-    const slotStart = new Date(cursor);
-    const slotEnd = new Date(cursor + durationMs);
-    const isPast = cursor <= nowMs;
+  for (
+    let cursorMin = openMin;
+    cursorMin + durationMin <= closeMin;
+    cursorMin += intervalMin
+  ) {
+    const slotStart = zonedLocalToUtc(String(date), cursorMin, schedule.timeZone);
+    const slotEnd = new Date(slotStart.getTime() + durationMin * 60 * 1000);
+    const slotStartMs = slotStart.getTime();
+    const slotEndMs = slotEnd.getTime();
+
+    const tooSoon = slotStartMs <= nowMs + minAdvanceMs;
+    const tooFar = slotStartMs > nowMs + maxAdvanceMs;
+
+    const hitsBreak = (schedule.breaks || []).some((brk) => {
+      const bStart = parseTimeToMinutes(brk.startTime);
+      const bEnd = parseTimeToMinutes(brk.endTime);
+      return (
+        bStart !== null &&
+        bEnd !== null &&
+        cursorMin < bEnd &&
+        cursorMin + durationMin > bStart
+      );
+    });
+
     const isBooked = existingBookings.some(
-      (b) => b.startTime.getTime() < slotEnd.getTime() && b.endTime.getTime() > slotStart.getTime()
+      (b) =>
+        b.startTime.getTime() < slotEndMs + bufferMs &&
+        b.endTime.getTime() + bufferMs > slotStartMs
     );
+
+    const localTime = `${String(Math.floor(cursorMin / 60)).padStart(2, '0')}:${String(
+      cursorMin % 60
+    ).padStart(2, '0')}`;
 
     slots.push({
       startTime: slotStart.toISOString(),
       endTime: slotEnd.toISOString(),
-      available: !isPast && !isBooked,
+      localTime,
+      timeZone: schedule.timeZone,
+      available: !tooSoon && !tooFar && !hitsBreak && !isBooked,
     });
   }
 
   return res.status(200).json({
     status: 'success',
     date,
-    durationMinutes: service.durationMinutes,
+    timeZone: schedule.timeZone,
+    isOpen: true,
+    durationMinutes: durationMin,
     slots,
   });
 });
@@ -216,7 +266,7 @@ export const getAvailableSlots = asyncHandler(async (req, res) => {
  * POST /api/appointments
  */
 export const bookAppointment = asyncHandler(async (req, res) => {
-  const { businessId, branchId, serviceId, startTime, notes = '' } = req.body;
+  const { businessId, branchId, serviceId, staffId = null, startTime, notes = '' } = req.body;
 
   if (!businessId || !branchId || !serviceId || !startTime) {
     res.status(400);
@@ -237,6 +287,7 @@ export const bookAppointment = asyncHandler(async (req, res) => {
       _id: businessId,
       approvalStatus: APPROVAL_STATUSES.APPROVED,
       isActive: true,
+      isSuspended: { $ne: true },
     }),
     Branch.findOne({ _id: branchId, business: businessId, isActive: true }),
     Service.findOne({ _id: serviceId, business: businessId, isActive: true }),
@@ -259,14 +310,41 @@ export const bookAppointment = asyncHandler(async (req, res) => {
     throw new Error('Selected service is not offered at this branch');
   }
 
+  let validStaffId = null;
+  if (staffId) {
+    if (!mongoose.isValidObjectId(staffId)) {
+      res.status(400);
+      throw new Error('Invalid staffId');
+    }
+    const staffMember = await StaffMembership.findOne({
+      business: business._id,
+      user: staffId,
+      status: STAFF_STATUSES.ACTIVE,
+      assignedBranches: branch._id,
+    });
+    if (!staffMember) {
+      res.status(400);
+      throw new Error('Selected staff member is not assigned to this branch');
+    }
+    validStaffId = staffId;
+  }
+
   const startDate = new Date(startTime);
-  const endDate = validateAppointmentWindow(startDate, service.durationMinutes, res);
+  const { endDate } = validateAppointmentWindow({
+    business,
+    branch,
+    startDate,
+    durationMinutes: service.durationMinutes,
+    res,
+  });
 
   await ensureNoOverlap({
     branchId: branch._id,
     serviceId: service._id,
+    staffMemberId: validStaffId,
     startDate,
     endDate,
+    bufferMinutes: business.bookingPolicies?.bufferMinutes || 0,
     res,
   });
 
@@ -277,6 +355,7 @@ export const bookAppointment = asyncHandler(async (req, res) => {
       branch: branch._id,
       service: service._id,
       customer: req.user.id,
+      staffMember: validStaffId,
       startTime: startDate,
       endTime: endDate,
       status: APPOINTMENT_STATUSES.CONFIRMED,
@@ -291,8 +370,8 @@ export const bookAppointment = asyncHandler(async (req, res) => {
   }
 
   await appointment.populate([
-    { path: 'business', select: 'businessName' },
-    { path: 'branch', select: 'branchName city' },
+    { path: 'business', select: 'businessName timezone' },
+    { path: 'branch', select: 'branchName city timezone' },
     { path: 'service', select: 'serviceName durationMinutes price' },
   ]);
 
@@ -328,8 +407,8 @@ export const bookAppointment = asyncHandler(async (req, res) => {
  */
 export const getMyAppointments = asyncHandler(async (req, res) => {
   const appointments = await Appointment.find({ customer: req.user.id })
-    .populate('business', 'businessName category')
-    .populate('branch', 'branchName address city contactNumber')
+    .populate('business', 'businessName category timezone')
+    .populate('branch', 'branchName address city contactNumber timezone')
     .populate('service', 'serviceName durationMinutes price')
     .sort({ startTime: 1 });
 
@@ -365,10 +444,10 @@ export const cancelMyAppointment = asyncHandler(async (req, res) => {
     throw new Error('Invalid appointment ID');
   }
 
-  const appointment = await Appointment.findById(appointmentId).populate(
-    'service',
-    'serviceName'
-  );
+  const appointment = await Appointment.findById(appointmentId)
+    .populate('service', 'serviceName')
+    .populate('business', 'bookingPolicies');
+
   if (!appointment) {
     res.status(404);
     throw new Error('Appointment not found');
@@ -382,6 +461,17 @@ export const cancelMyAppointment = asyncHandler(async (req, res) => {
   if (!ACTIVE_APPOINTMENT_STATUSES.includes(appointment.status)) {
     res.status(400);
     throw new Error(`Cannot cancel an appointment with status ${appointment.status}`);
+  }
+
+  const deadlineMin = appointment.business?.bookingPolicies?.cancellationDeadlineMinutes || 0;
+  if (deadlineMin > 0) {
+    const cutoffMs = appointment.startTime.getTime() - deadlineMin * 60 * 1000;
+    if (Date.now() > cutoffMs) {
+      res.status(400);
+      throw new Error(
+        `Appointments must be cancelled at least ${deadlineMin} minutes before the start time`
+      );
+    }
   }
 
   appointment.status = APPOINTMENT_STATUSES.CANCELLED;
@@ -418,7 +508,11 @@ export const rescheduleMyAppointment = asyncHandler(async (req, res) => {
     throw new Error('New startTime is required');
   }
 
-  const appointment = await Appointment.findById(appointmentId).populate('service');
+  const appointment = await Appointment.findById(appointmentId)
+    .populate('service')
+    .populate('business')
+    .populate('branch');
+
   if (!appointment) {
     res.status(404);
     throw new Error('Appointment not found');
@@ -434,18 +528,34 @@ export const rescheduleMyAppointment = asyncHandler(async (req, res) => {
     throw new Error(`Cannot reschedule an appointment with status ${appointment.status}`);
   }
 
+  const reschedDeadlineMin =
+    appointment.business?.bookingPolicies?.reschedulingDeadlineMinutes || 0;
+  if (reschedDeadlineMin > 0) {
+    const cutoffMs = appointment.startTime.getTime() - reschedDeadlineMin * 60 * 1000;
+    if (Date.now() > cutoffMs) {
+      res.status(400);
+      throw new Error(
+        `Appointments must be rescheduled at least ${reschedDeadlineMin} minutes before the start time`
+      );
+    }
+  }
+
   const newStart = new Date(startTime);
-  const newEnd = validateAppointmentWindow(
-    newStart,
-    appointment.service.durationMinutes,
-    res
-  );
+  const { endDate: newEnd } = validateAppointmentWindow({
+    business: appointment.business,
+    branch: appointment.branch,
+    startDate: newStart,
+    durationMinutes: appointment.service.durationMinutes,
+    res,
+  });
 
   await ensureNoOverlap({
-    branchId: appointment.branch,
+    branchId: appointment.branch._id,
     serviceId: appointment.service._id,
+    staffMemberId: appointment.staffMember,
     startDate: newStart,
     endDate: newEnd,
+    bufferMinutes: appointment.business?.bookingPolicies?.bufferMinutes || 0,
     excludeAppointmentId: appointment._id,
     res,
   });
@@ -453,11 +563,6 @@ export const rescheduleMyAppointment = asyncHandler(async (req, res) => {
   appointment.startTime = newStart;
   appointment.endTime = newEnd;
   await appointment.save();
-
-  await appointment.populate([
-    { path: 'business', select: 'businessName' },
-    { path: 'branch', select: 'branchName city' },
-  ]);
 
   await createNotification({
     recipient: req.user.id,
@@ -585,16 +690,29 @@ export const updateAppointmentStatus = asyncHandler(async (req, res) => {
     requiredPermission: 'canManageAppointments',
   });
 
+  const previousStatus = appointment.status;
   appointment.status = nextStatus;
   await appointment.save();
 
-  await createNotification({
-    recipient: appointment.customer,
-    type: NOTIFICATION_TYPES.APPOINTMENT_STATUS_CHANGED,
-    title: `Appointment ${nextStatus.toLowerCase()}`,
-    message: `Your appointment for ${appointment.service?.serviceName || 'service'} is now ${nextStatus}.`,
-    metadata: { appointmentId: appointment._id.toString(), status: nextStatus },
-  });
+  await Promise.all([
+    createNotification({
+      recipient: appointment.customer,
+      type: NOTIFICATION_TYPES.APPOINTMENT_STATUS_CHANGED,
+      title: `Appointment ${nextStatus.toLowerCase()}`,
+      message: `Your appointment for ${appointment.service?.serviceName || 'service'} is now ${nextStatus}.`,
+      metadata: { appointmentId: appointment._id.toString(), status: nextStatus },
+    }),
+    recordAuditLog({
+      actor: req.user.id,
+      actorRole: req.user.role,
+      action: 'APPOINTMENT_STATUS_UPDATED',
+      entityType: 'Appointment',
+      entityId: appointment._id,
+      business: appointment.business,
+      branch: appointment.branch,
+      metadata: { previousStatus, nextStatus },
+    }),
+  ]);
 
   return res.status(200).json({
     status: 'success',

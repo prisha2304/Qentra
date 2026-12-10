@@ -1,4 +1,34 @@
 import mongoose from 'mongoose';
+import { dayScheduleSchema } from './Business.js';
+
+const holidaySchema = new mongoose.Schema(
+  {
+    date: {
+      type: String,
+      required: true,
+      match: [/^\d{4}-\d{2}-\d{2}$/, 'Holiday date must be YYYY-MM-DD'],
+    },
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 120,
+    },
+    isClosed: {
+      type: Boolean,
+      default: true,
+    },
+    openTime: {
+      type: String,
+      default: '',
+    },
+    closeTime: {
+      type: String,
+      default: '',
+    },
+  },
+  { _id: false }
+);
 
 const branchSchema = new mongoose.Schema(
   {
@@ -44,6 +74,34 @@ const branchSchema = new mongoose.Schema(
       trim: true,
       minlength: [7, 'Contact number must be at least 7 characters'],
       maxlength: [25, 'Contact number cannot exceed 25 characters'],
+    },
+    useBusinessHours: {
+      type: Boolean,
+      default: true,
+    },
+    timezone: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    operatingHours: {
+      monday: { type: dayScheduleSchema, default: () => ({}) },
+      tuesday: { type: dayScheduleSchema, default: () => ({}) },
+      wednesday: { type: dayScheduleSchema, default: () => ({}) },
+      thursday: { type: dayScheduleSchema, default: () => ({}) },
+      friday: { type: dayScheduleSchema, default: () => ({}) },
+      saturday: { type: dayScheduleSchema, default: () => ({}) },
+      sunday: { type: dayScheduleSchema, default: () => ({}) },
+    },
+    holidays: {
+      type: [holidaySchema],
+      default: [],
+    },
+    temporaryClosure: {
+      isClosed: { type: Boolean, default: false },
+      startDate: { type: String, default: '' },
+      endDate: { type: String, default: '' },
+      reason: { type: String, trim: true, default: '', maxlength: 250 },
     },
     isActive: {
       type: Boolean,
