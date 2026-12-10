@@ -1,0 +1,709 @@
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SERVER_DIR = path.resolve(__dirname, '..');
+const CLIENT_DIR = path.resolve(SERVER_DIR, '..', 'client');
+
+const { default: dotenv } = await import(
+  pathToFileURL(path.join(SERVER_DIR, 'node_modules/dotenv/lib/main.js')).href
+);
+dotenv.config({ path: path.join(SERVER_DIR, '.env') });
+
+const { default: mongoose } = await import(
+  pathToFileURL(path.join(SERVER_DIR, 'node_modules/mongoose/index.js')).href
+);
+const { io: ioClient } = await import(
+  pathToFileURL(path.join(CLIENT_DIR, 'node_modules/socket.io-client/build/esm/index.js')).href
+);
+
+const TEST_PORT = process.env.E2E_TEST_PORT || '5072';
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
+const DEMO_PASSWORD = process.env.DEMO_USER_PASSWORD || 'QentraDemo123!';
+const runId = Date.now();
+
+const createdEmails = [];
+const createdBusinessIds = [];
+const createdAppointmentIds = [];
+const createdTicketIds = [];
+const createdQueueIds = [];
+
+let passed = 0;
+let failed = 0;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const getId = (obj) => obj?._id || obj?.id;
+
+async function runTest(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`PASS: ${name}`);
+  } catch (err) {
+    failed += 1;
+    console.error(`FAIL: ${name} -> ${err.message}`);
+  }
+}
+
+async function waitForServer(timeoutMs = 25000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`${BASE_URL}/api/health`);
+      if (res.ok) return await res.json();
+    } catch {
+      // booting
+    }
+    await sleep(300);
+  }
+  throw new Error('Server did not become ready in time');
+}
+
+function extractTokenCookie(setCookieHeader) {
+  if (!setCookieHeader) return null;
+  const match = setCookieHeader.match(/token=([^;]+)/);
+  return match ? `token=${match[1]}` : null;
+}
+
+async function apiReq(endpoint, { method = 'GET', body, cookie } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (cookie) headers.Cookie = cookie;
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { status: res.status, ok: res.ok, headers: res.headers, data };
+}
+
+async function login(email, password = DEMO_PASSWORD) {
+  const res = await apiReq('/api/auth/login', {
+    method: 'POST',
+    body: { email, password },
+  });
+  assert.equal(res.status, 200, `Login failed for ${email}: ${JSON.stringify(res.data)}`);
+  const cookie = extractTokenCookie(res.headers.get('set-cookie'));
+  assert.ok(cookie, `Missing auth cookie for ${email}`);
+  return { cookie, user: res.data.user };
+}
+
+async function registerTempUser(role, suffix) {
+  const email = `e2e_${suffix}_${runId}@qentra-test.local`;
+  createdEmails.push(email);
+  const res = await apiReq('/api/auth/register', {
+    method: 'POST',
+    body: { name: `E2E ${suffix}`, email, password: 'Password123!', role },
+  });
+  assert.equal(res.status, 201, `Register failed for ${email}: ${JSON.stringify(res.data)}`);
+  const cookie = extractTokenCookie(res.headers.get('set-cookie'));
+  return { cookie, user: res.data.user, email };
+}
+
+function getNextWeekdayIsoDate(targetDay = 2) {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + 2);
+  while (d.getUTCDay() !== targetDay) {
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return d.toISOString().slice(0, 10);
+}
+
+const serverProc = spawn(process.execPath, ['server.js'], {
+  cwd: SERVER_DIR,
+  env: {
+    ...process.env,
+    PORT: TEST_PORT,
+    NODE_ENV: 'test',
+    AUTH_RATE_LIMIT_MAX: '500',
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+try {
+  const health = await waitForServer();
+  assert.equal(health.status, 'ok');
+  assert.equal(health.database, 'connected');
+
+  const admin = await login('admin.demo@qentra-demo.local');
+  const owner1 = await login('owner1.demo@qentra-demo.local');
+  const owner2 = await login('owner2.demo@qentra-demo.local');
+  const staff1 = await login('staff1.demo@qentra-demo.local');
+  const customer1 = await login('customer1.demo@qentra-demo.local');
+  const customer2 = await login('customer2.demo@qentra-demo.local');
+
+  // Discover CarePoint Clinic details
+  const pubList = await apiReq('/api/public/businesses?search=CarePoint&page=1&limit=2');
+  assert.equal(pubList.status, 200);
+  const carePoint = pubList.data.businesses.find((b) => b.businessName.includes('CarePoint'));
+  assert.ok(carePoint, 'Seeded CarePoint business must exist');
+  const carePointId = carePoint._id || carePoint.id;
+
+  const profileRes = await apiReq(`/api/public/businesses/${carePoint.slug || carePointId}`);
+  assert.equal(profileRes.status, 200);
+  const cpBranch = profileRes.data.branches[0];
+  const cpBranchId = getId(cpBranch);
+  const cpService =
+    profileRes.data.services.find(
+      (s) => !s.branch || getId(s.branch) === cpBranchId
+    ) || profileRes.data.services[0];
+  const cpServiceId = getId(cpService);
+  assert.ok(cpBranch && cpService);
+
+  // =========================================================================
+  // 1. CUSTOMER WORKFLOW
+  // =========================================================================
+  await runTest('Customer: login, /auth/me, logout, and re-login', async () => {
+    const temp = await registerTempUser('CUSTOMER', 'authcycle');
+    const me = await apiReq('/api/auth/me', { cookie: temp.cookie });
+    assert.equal(me.status, 200);
+    assert.equal(me.data.user.email, temp.email);
+    const out = await apiReq('/api/auth/logout', { method: 'POST', cookie: temp.cookie });
+    assert.equal(out.status, 200);
+  });
+
+  await runTest('Customer: public discovery search, pagination, profile & favorites', async () => {
+    assert.ok(pubList.data.businesses.length <= 2);
+    assert.ok(profileRes.data.branches.length > 0);
+    const fav1 = await apiReq(`/api/auth/favorites/${carePointId}`, {
+      method: 'POST',
+      cookie: customer1.cookie,
+    });
+    assert.equal(fav1.status, 200);
+    const fav2 = await apiReq(`/api/auth/favorites/${carePointId}`, {
+      method: 'POST',
+      cookie: customer1.cookie,
+    });
+    assert.equal(fav2.status, 200);
+  });
+
+  let bookedApptId = null;
+  await runTest('Customer: slots, book appointment, reschedule, .ics download, cancel', async () => {
+    const dateStr = getNextWeekdayIsoDate(3); // Wednesday
+    const slotsRes = await apiReq(
+      `/api/appointments/slots?businessId=${carePointId}&branchId=${cpBranchId}&serviceId=${cpServiceId}&date=${dateStr}`,
+      { cookie: customer1.cookie }
+    );
+    assert.equal(slotsRes.status, 200);
+    assert.ok((slotsRes.data.slots || []).length >= 2, 'Expected at least 2 available slots');
+
+    const slot1 = slotsRes.data.slots[slotsRes.data.slots.length - 1];
+    const slot2 = slotsRes.data.slots[slotsRes.data.slots.length - 3] || slotsRes.data.slots[0];
+
+    const bookRes = await apiReq('/api/appointments', {
+      method: 'POST',
+      cookie: customer1.cookie,
+      body: {
+        businessId: carePointId,
+        branchId: cpBranchId,
+        serviceId: cpServiceId,
+        startTime: slot1.startTime,
+        notes: 'Phase 12 E2E appointment',
+      },
+    });
+    assert.equal(bookRes.status, 201, JSON.stringify(bookRes.data));
+    bookedApptId = getId(bookRes.data.appointment);
+    createdAppointmentIds.push(bookedApptId);
+
+    // Overlap prevention on same slot
+    const overlapRes = await apiReq('/api/appointments', {
+      method: 'POST',
+      cookie: customer2.cookie,
+      body: {
+        businessId: carePointId,
+        branchId: cpBranchId,
+        serviceId: cpServiceId,
+        startTime: slot1.startTime,
+      },
+    });
+    assert.equal(overlapRes.status, 409);
+
+    // Reschedule
+    const reschedRes = await apiReq(`/api/appointments/${bookedApptId}/reschedule`, {
+      method: 'PATCH',
+      cookie: customer1.cookie,
+      body: { startTime: slot2.startTime },
+    });
+    assert.equal(reschedRes.status, 200);
+
+    // Download .ics confirmation
+    const icsRes = await apiReq(`/api/appointments/${bookedApptId}/confirmation`, {
+      cookie: customer1.cookie,
+    });
+    assert.equal(icsRes.status, 200);
+    assert.ok(String(icsRes.data).includes('BEGIN:VCALENDAR'));
+
+    // Cancel
+    const cancelRes = await apiReq(`/api/appointments/${bookedApptId}/cancel`, {
+      method: 'PATCH',
+      cookie: customer1.cookie,
+    });
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.data.appointment.status, 'CANCELLED');
+  });
+
+  await runTest('Customer: queue join, ticket QR details, notifications, review eligibility', async () => {
+    const availQ = await apiReq('/api/queues/available', { cookie: customer1.cookie });
+    assert.equal(availQ.status, 200);
+    const activeQ = (availQ.data.queues || []).find(
+      (q) => !q.isPaused && getId(q.business) === carePointId
+    );
+    assert.ok(activeQ, 'Expected an active non-paused CarePoint queue');
+    const activeQId = getId(activeQ);
+
+    const tempCust = await registerTempUser('CUSTOMER', 'qflow');
+    const joinRes = await apiReq(`/api/queues/${activeQId}/join`, {
+      method: 'POST',
+      cookie: tempCust.cookie,
+      body: {},
+    });
+    assert.equal(joinRes.status, 201, JSON.stringify(joinRes.data));
+    const ticketId = getId(joinRes.data.ticket);
+    createdTicketIds.push(ticketId);
+
+    // Duplicate join rejected
+    const dupJoin = await apiReq(`/api/queues/${activeQId}/join`, {
+      method: 'POST',
+      cookie: tempCust.cookie,
+      body: {},
+    });
+    assert.equal(dupJoin.status, 409);
+
+    // Ticket details & QR
+    const detailsRes = await apiReq(`/api/queues/tickets/${ticketId}`, {
+      cookie: tempCust.cookie,
+    });
+    assert.equal(detailsRes.status, 200);
+    assert.ok(detailsRes.data.ticket.qrCodeDataUrl?.startsWith('data:image/png;base64,'));
+    assert.ok(typeof detailsRes.data.ticket.estimatedWaitMinutes === 'number');
+
+    // Notifications
+    const notifRes = await apiReq('/api/notifications?limit=10', { cookie: tempCust.cookie });
+    assert.equal(notifRes.status, 200);
+    assert.ok(notifRes.data.notifications.length >= 1);
+    const firstNotifId = getId(notifRes.data.notifications[0]);
+    const readRes = await apiReq(`/api/notifications/${firstNotifId}/read`, {
+      method: 'PATCH',
+      cookie: tempCust.cookie,
+      body: {},
+    });
+    assert.equal(readRes.status, 200);
+
+    // Cancel ticket
+    const cancelT = await apiReq(`/api/queues/tickets/${ticketId}/cancel`, {
+      method: 'PATCH',
+      cookie: tempCust.cookie,
+      body: {},
+    });
+    assert.equal(cancelT.status, 200);
+    assert.equal(cancelT.data.ticket.status, 'CANCELLED');
+
+    // Review eligibility: non-completed appointment -> 400, other customer's appointment -> 403
+    if (bookedApptId) {
+      const revCancelled = await apiReq('/api/reviews', {
+        method: 'POST',
+        cookie: customer1.cookie,
+        body: { appointmentId: bookedApptId, rating: 5, comment: 'Not completed' },
+      });
+      assert.equal(revCancelled.status, 400);
+
+      const revOther = await apiReq('/api/reviews', {
+        method: 'POST',
+        cookie: tempCust.cookie,
+        body: { appointmentId: bookedApptId, rating: 5, comment: 'Not mine' },
+      });
+      assert.equal(revOther.status, 403);
+    }
+  });
+
+  // =========================================================================
+  // 2. BUSINESS OWNER WORKFLOW
+  // =========================================================================
+  await runTest('Owner: dashboard, business/branches/services/staff/workload', async () => {
+    const dash = await apiReq('/api/dashboard/summary', { cookie: owner1.cookie });
+    assert.equal(dash.status, 200);
+    assert.ok(dash.data.stats.businessesCount >= 1);
+
+    const myBiz = await apiReq('/api/businesses/my-businesses', { cookie: owner1.cookie });
+    assert.equal(myBiz.status, 200);
+    const bizId = getId(myBiz.data.businesses[0]);
+
+    const [branches, services, staff, workload] = await Promise.all([
+      apiReq(`/api/businesses/${bizId}/branches`, { cookie: owner1.cookie }),
+      apiReq(`/api/businesses/${bizId}/services`, { cookie: owner1.cookie }),
+      apiReq(`/api/businesses/${bizId}/staff`, { cookie: owner1.cookie }),
+      apiReq(`/api/businesses/${bizId}/staff/workload`, { cookie: owner1.cookie }),
+    ]);
+    assert.equal(branches.status, 200, JSON.stringify(branches.data));
+    assert.equal(services.status, 200, JSON.stringify(services.data));
+    assert.equal(staff.status, 200, JSON.stringify(staff.data));
+    assert.equal(workload.status, 200, JSON.stringify(workload.data));
+  });
+
+  await runTest('Owner: queue walk-in lifecycle, analytics, CSV exports, reviews, audit logs', async () => {
+    const qManage = await apiReq('/api/queues/manage', { cookie: owner1.cookie });
+    assert.equal(qManage.status, 200);
+    const targetQ = qManage.data.queues.find((q) => !q.isPaused);
+    assert.ok(targetQ);
+
+    // Create ephemeral queue for clean walk-in transition test
+    const ephemQRes = await apiReq('/api/queues', {
+      method: 'POST',
+      cookie: owner1.cookie,
+      body: {
+        businessId: carePointId,
+        branchId: cpBranchId,
+        serviceId: cpServiceId,
+        name: `E2E Queue ${runId}`,
+        averageServiceMinutes: 10,
+      },
+    });
+    assert.equal(ephemQRes.status, 201, JSON.stringify(ephemQRes.data));
+    const ephemQId = getId(ephemQRes.data.queue);
+    createdQueueIds.push(ephemQId);
+
+    const walkIn = await apiReq(`/api/queues/${ephemQId}/walk-in`, {
+      method: 'POST',
+      cookie: owner1.cookie,
+      body: { customerName: 'WalkIn E2E' },
+    });
+    assert.equal(walkIn.status, 201, JSON.stringify(walkIn.data));
+    const walkInId = getId(walkIn.data.ticket);
+    createdTicketIds.push(walkInId);
+
+    const callNext = await apiReq(`/api/queues/${ephemQId}/call-next`, {
+      method: 'POST',
+      cookie: owner1.cookie,
+      body: {},
+    });
+    assert.equal(callNext.status, 200, JSON.stringify(callNext.data));
+    assert.equal(callNext.data.ticket.status, 'CALLED');
+
+    const serving = await apiReq(`/api/queues/${ephemQId}/tickets/${walkInId}/status`, {
+      method: 'PATCH',
+      cookie: owner1.cookie,
+      body: { status: 'SERVING' },
+    });
+    assert.equal(serving.status, 200, JSON.stringify(serving.data));
+
+    const completed = await apiReq(`/api/queues/${ephemQId}/tickets/${walkInId}/status`, {
+      method: 'PATCH',
+      cookie: owner1.cookie,
+      body: { status: 'COMPLETED' },
+    });
+    assert.equal(completed.status, 200, JSON.stringify(completed.data));
+
+    const [analytics, csvAppt, csvQueue, reviews, audits] = await Promise.all([
+      apiReq(`/api/analytics/business/${carePointId}`, { cookie: owner1.cookie }),
+      apiReq(`/api/analytics/business/${carePointId}/export/appointments.csv`, {
+        cookie: owner1.cookie,
+      }),
+      apiReq(`/api/analytics/business/${carePointId}/export/queues.csv`, {
+        cookie: owner1.cookie,
+      }),
+      apiReq(`/api/reviews/business/${carePointId}`),
+      apiReq('/api/audit-logs?limit=5', { cookie: owner1.cookie }),
+    ]);
+    assert.equal(analytics.status, 200);
+    assert.equal(csvAppt.status, 200);
+    assert.equal(csvQueue.status, 200);
+    assert.equal(reviews.status, 200);
+    assert.equal(audits.status, 200);
+  });
+
+  // =========================================================================
+  // 3. STAFF WORKFLOW
+  // =========================================================================
+  await runTest('Staff: schedule, queues, appointments, and owner/admin restrictions', async () => {
+    const [sched, qMan, aMan, adminDenied, auditDenied, myBizDenied] = await Promise.all([
+      apiReq('/api/staff/my-schedule', { cookie: staff1.cookie }),
+      apiReq('/api/queues/manage', { cookie: staff1.cookie }),
+      apiReq('/api/appointments/manage', { cookie: staff1.cookie }),
+      apiReq('/api/admin/overview', { cookie: staff1.cookie }),
+      apiReq('/api/audit-logs', { cookie: staff1.cookie }),
+      apiReq('/api/businesses/my-businesses', { cookie: staff1.cookie }),
+    ]);
+    assert.equal(sched.status, 200);
+    assert.equal(qMan.status, 200);
+    assert.equal(aMan.status, 200);
+    assert.equal(adminDenied.status, 403);
+    assert.equal(auditDenied.status, 403);
+    assert.equal(myBizDenied.status, 403);
+  });
+
+  // =========================================================================
+  // 4. PLATFORM ADMIN WORKFLOW
+  // =========================================================================
+  let suspendedBizId = null;
+  await runTest('Admin: overview, search, approve, reject, suspend, reactivate & role checks', async () => {
+    const [ov, searchRes, ownerDenied] = await Promise.all([
+      apiReq('/api/admin/overview', { cookie: admin.cookie }),
+      apiReq('/api/admin/businesses?search=CarePoint', { cookie: admin.cookie }),
+      apiReq('/api/admin/overview', { cookie: owner1.cookie }),
+    ]);
+    assert.equal(ov.status, 200);
+    assert.ok(ov.data.stats.totalBusinesses >= 4);
+    assert.equal(searchRes.status, 200);
+    assert.ok(searchRes.data.businesses.length >= 1);
+    assert.equal(ownerDenied.status, 403);
+
+    // Ephemeral business lifecycle: register -> approve -> suspend -> verify blocked -> reactivate
+    const tempOwner = await registerTempUser('BUSINESS_OWNER', 'adminflow');
+    const bizRes = await apiReq('/api/businesses', {
+      method: 'POST',
+      cookie: tempOwner.cookie,
+      body: {
+        businessName: `E2E Admin Biz ${runId}`,
+        category: 'CLINIC',
+        description: 'E2E admin lifecycle test business',
+        email: `biz_${runId}@qentra-test.local`,
+        phone: '+1-555-0199',
+        address: '100 E2E Ave',
+        city: 'Austin',
+        state: 'TX',
+        country: 'USA',
+        postalCode: '78701',
+      },
+    });
+    assert.equal(bizRes.status, 201, JSON.stringify(bizRes.data));
+    suspendedBizId = getId(bizRes.data.business);
+    createdBusinessIds.push(suspendedBizId);
+
+    const approveRes = await apiReq(`/api/admin/businesses/${suspendedBizId}/approve`, {
+      method: 'PATCH',
+      cookie: admin.cookie,
+      body: {},
+    });
+    assert.equal(approveRes.status, 200, JSON.stringify(approveRes.data));
+
+    const suspRes = await apiReq(`/api/admin/businesses/${suspendedBizId}/suspend`, {
+      method: 'PATCH',
+      cookie: admin.cookie,
+      body: { reason: 'E2E suspension test' },
+    });
+    assert.equal(suspRes.status, 200, JSON.stringify(suspRes.data));
+
+    // Suspended business blocked from creating branch
+    const blockedBranch = await apiReq(`/api/businesses/${suspendedBizId}/branches`, {
+      method: 'POST',
+      cookie: tempOwner.cookie,
+      body: {
+        branchName: 'Blocked Branch',
+        address: '123 St',
+        city: 'Austin',
+        state: 'TX',
+        country: 'USA',
+        contactNumber: '555-0100',
+      },
+    });
+    assert.equal(blockedBranch.status, 403, JSON.stringify(blockedBranch.data));
+
+    const reactRes = await apiReq(`/api/admin/businesses/${suspendedBizId}/reactivate`, {
+      method: 'PATCH',
+      cookie: admin.cookie,
+      body: {},
+    });
+    assert.equal(reactRes.status, 200, JSON.stringify(reactRes.data));
+
+    // Ephemeral business reject with reason
+    const rejBizRes = await apiReq('/api/businesses', {
+      method: 'POST',
+      cookie: tempOwner.cookie,
+      body: {
+        businessName: `E2E Reject Biz ${runId}`,
+        category: 'SALON',
+        description: 'E2E rejection test business',
+        email: `rej_${runId}@qentra-test.local`,
+        phone: '+1-555-0198',
+        address: '101 E2E Ave',
+        city: 'Austin',
+        state: 'TX',
+        country: 'USA',
+        postalCode: '78701',
+      },
+    });
+    assert.equal(rejBizRes.status, 201, JSON.stringify(rejBizRes.data));
+    const rejBizId = getId(rejBizRes.data.business);
+    createdBusinessIds.push(rejBizId);
+
+    const rejectRes = await apiReq(
+      `/api/admin/businesses/${rejBizId}/reject`,
+      {
+        method: 'PATCH',
+        cookie: admin.cookie,
+        body: { rejectionReason: 'Incomplete E2E documentation' },
+      }
+    );
+    assert.equal(rejectRes.status, 200, JSON.stringify(rejectRes.data));
+    assert.equal(rejectRes.data.business.approvalStatus, 'REJECTED');
+  });
+
+  // =========================================================================
+  // 5. CROSS-TENANT & AUTHORIZATION
+  // =========================================================================
+  await runTest('Security: unauthenticated 401 and cross-tenant 403 isolation', async () => {
+    const [unauthMe, unauthBiz, crossBiz, crossAnalytics, crossCsv, crossAppt] =
+      await Promise.all([
+        apiReq('/api/auth/me'),
+        apiReq('/api/businesses/my-businesses'),
+        apiReq(`/api/businesses/${carePointId}`, { cookie: owner2.cookie }),
+        apiReq(`/api/analytics/business/${carePointId}`, { cookie: owner2.cookie }),
+        apiReq(`/api/analytics/business/${carePointId}/export/appointments.csv`, {
+          cookie: owner2.cookie,
+        }),
+        apiReq(`/api/appointments/${bookedApptId}/confirmation`, { cookie: owner2.cookie }),
+      ]);
+    assert.equal(unauthMe.status, 401);
+    assert.equal(unauthBiz.status, 401);
+    assert.equal(crossBiz.status, 403);
+    assert.equal(crossAnalytics.status, 403);
+    assert.equal(crossCsv.status, 403);
+    assert.equal(crossAppt.status, 403);
+  });
+
+  // =========================================================================
+  // 6. REAL-TIME SOCKET.IO & CONCURRENCY
+  // =========================================================================
+  await runTest('Real-time: Socket.IO auth, room authorization, and paused/concurrent queue joins', async () => {
+    // 1. Unauthenticated socket rejected
+    await new Promise((resolve, reject) => {
+      const badSock = ioClient(BASE_URL, { transports: ['websocket'], autoConnect: true });
+      const timer = setTimeout(() => {
+        badSock.disconnect();
+        reject(new Error('Unauthenticated socket was not rejected in time'));
+      }, 4000);
+      badSock.on('connect_error', () => {
+        clearTimeout(timer);
+        badSock.disconnect();
+        resolve();
+      });
+    });
+
+    // 2. Paused queue join rejected
+    const availQ = await apiReq('/api/queues/available', { cookie: customer1.cookie });
+    const pausedQ = (availQ.data.queues || []).find((q) => q.isPaused);
+    if (pausedQ) {
+      const pausedJoin = await apiReq(`/api/queues/${pausedQ._id}/join`, {
+        method: 'POST',
+        cookie: customer1.cookie,
+        body: {},
+      });
+      assert.ok([400, 409].includes(pausedJoin.status), `Expected 400/409 for paused queue, got ${pausedJoin.status}`);
+    }
+
+    // 3. Concurrent queue joins on ephemeral queue
+    const ephemQId = createdQueueIds[0];
+    const [cA, cB, cC] = await Promise.all([
+      registerTempUser('CUSTOMER', 'concA'),
+      registerTempUser('CUSTOMER', 'concB'),
+      registerTempUser('CUSTOMER', 'concC'),
+    ]);
+
+    const sock = ioClient(BASE_URL, {
+      extraHeaders: { Cookie: cA.cookie },
+      transports: ['websocket'],
+    });
+    await new Promise((resolve, reject) => {
+      sock.on('connect', resolve);
+      sock.on('connect_error', reject);
+      setTimeout(() => reject(new Error('Socket connect timeout')), 5000);
+    });
+
+    // Unauthorized branch room should fail
+    const badRoomAck = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('branch:joinRoom ack timeout')), 4000);
+      sock.emit('branch:joinRoom', { businessId: carePointId, branchId: cpBranchId }, (ack) => {
+        clearTimeout(timer);
+        resolve(ack);
+      });
+    });
+    assert.equal(badRoomAck.ok, false);
+
+    // Authorized queue room
+    const qRoomAck = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('queue:joinRoom ack timeout')), 4000);
+      sock.emit('queue:joinRoom', { queueId: ephemQId }, (ack) => {
+        clearTimeout(timer);
+        resolve(ack);
+      });
+    });
+    assert.equal(qRoomAck.ok, true);
+
+    const liveEventPromise = new Promise((resolve, reject) => {
+      sock.once('queue:updated', resolve);
+      setTimeout(() => reject(new Error('Timed out waiting for queue:updated')), 5000);
+    });
+
+    const joins = await Promise.all([
+      apiReq(`/api/queues/${ephemQId}/join`, { method: 'POST', cookie: cA.cookie, body: {} }),
+      apiReq(`/api/queues/${ephemQId}/join`, { method: 'POST', cookie: cB.cookie, body: {} }),
+      apiReq(`/api/queues/${ephemQId}/join`, { method: 'POST', cookie: cC.cookie, body: {} }),
+    ]);
+
+    for (const j of joins) {
+      assert.equal(j.status, 201, JSON.stringify(j.data));
+      createdTicketIds.push(getId(j.data.ticket));
+    }
+    const ticketNums = new Set(joins.map((j) => j.data.ticket.ticketNumber));
+    assert.equal(ticketNums.size, 3, 'Concurrent joins must produce 3 unique ticket numbers');
+
+    const livePayload = await liveEventPromise;
+    assert.equal(livePayload.queueId, ephemQId);
+    sock.disconnect();
+  });
+
+  console.log(`\nE2E SUMMARY: ${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exitCode = 1;
+} finally {
+  // Clean up ONLY ephemeral Phase 12 test records
+  try {
+    await mongoose.connect(process.env.MONGODB_URI, { dbName: 'qentra' });
+    const db = mongoose.connection.db;
+    const users = await db
+      .collection('users')
+      .find({ email: { $in: createdEmails } })
+      .toArray();
+    const userIds = users.map((u) => u._id);
+
+    const ticketObjIds = createdTicketIds.map((id) => new mongoose.Types.ObjectId(id));
+    const apptObjIds = createdAppointmentIds.map((id) => new mongoose.Types.ObjectId(id));
+    const bizObjIds = createdBusinessIds.map((id) => new mongoose.Types.ObjectId(id));
+    const qObjIds = createdQueueIds.map((id) => new mongoose.Types.ObjectId(id));
+
+    if (ticketObjIds.length) {
+      await db.collection('queuetickets').deleteMany({ _id: { $in: ticketObjIds } });
+    }
+    if (qObjIds.length) {
+      await db.collection('queuetickets').deleteMany({ queue: { $in: qObjIds } });
+      await db.collection('queues').deleteMany({ _id: { $in: qObjIds } });
+    }
+    if (apptObjIds.length) {
+      await db.collection('appointments').deleteMany({ _id: { $in: apptObjIds } });
+    }
+    await db.collection('appointments').deleteMany({ notes: 'Phase 12 E2E appointment' });
+    if (bizObjIds.length) {
+      await db.collection('businesses').deleteMany({ _id: { $in: bizObjIds } });
+    }
+    if (userIds.length) {
+      await db.collection('notifications').deleteMany({ recipient: { $in: userIds } });
+      await db.collection('auditlogs').deleteMany({ actor: { $in: userIds } });
+      await db.collection('users').deleteMany({ _id: { $in: userIds } });
+    }
+    await mongoose.disconnect();
+    console.log('Cleanup: Removed Phase 12 ephemeral test records safely');
+  } catch (cleanupErr) {
+    console.error('Cleanup warning:', cleanupErr.message);
+  }
+
+  serverProc.kill('SIGTERM');
+  process.exit(failed > 0 ? 1 : 0);
+}

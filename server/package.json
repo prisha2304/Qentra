@@ -10,7 +10,8 @@
     "seed:admin": "node scripts/seedAdmin.js",
     "reset:admin": "node scripts/resetAdmin.js",
     "seed:demo": "node scripts/seedDemoData.js",
-    "seed:demo:reset": "node scripts/seedDemoData.js --reset-demo"
+    "seed:demo:reset": "node scripts/seedDemoData.js --reset-demo",
+    "test:e2e": "node scripts/testE2E.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
