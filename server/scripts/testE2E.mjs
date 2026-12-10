@@ -1101,6 +1101,18 @@ try {
       assert.equal(firstQ.travelEstimate.available, false);
       assert.equal(firstQ.travelEstimate.travelMinutes, null);
     }
+
+    // 11. Google OAuth status & invalid-state callback protection
+    const gStatus = await apiReq('/api/auth/google/status');
+    assert.equal(gStatus.status, 200);
+    assert.equal(typeof gStatus.data.configured, 'boolean');
+
+    const badCb = await fetch(`${BASE_URL}/api/auth/google/callback?code=abc&state=badstate`, {
+      redirect: 'manual',
+    });
+    assert.equal(badCb.status, 302);
+    const loc = badCb.headers.get('location') || '';
+    assert.ok(loc.includes('/login?oauthError='), `Expected redirect to /login?oauthError=..., got ${loc}`);
   });
 
   console.log(`\nE2E SUMMARY: ${passed} passed, ${failed} failed`);

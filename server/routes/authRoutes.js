@@ -9,6 +9,11 @@ import {
   updateProfile,
 } from '../controllers/authController.js';
 import {
+  getGoogleOAuthStatus,
+  handleGoogleOAuthCallback,
+  startGoogleOAuth,
+} from '../controllers/googleAuthController.js';
+import {
   changePhoneNumber,
   deleteProfileAddress,
   deleteProfileAvatar,
@@ -38,6 +43,9 @@ const otpLimiter = createRateLimiter({
 router.post('/register', authLimiter, register);
 router.post('/login', authLimiter, login);
 router.post('/logout', logout);
+router.get('/google/status', getGoogleOAuthStatus);
+router.get('/google/start', authLimiter, startGoogleOAuth);
+router.get('/google/callback', handleGoogleOAuthCallback);
 router.get('/me', protect, getMe);
 router.patch('/profile', protect, updateProfile);
 router.post('/profile/avatar', protect, uploadProfileAvatar);

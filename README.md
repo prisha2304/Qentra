@@ -113,7 +113,22 @@ cd server
 npm start
 ```
 
-### 6. Testing & Verification Commands
+### 6. Google OAuth 2.0 Setup (Optional)
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project.
+2. Configure **APIs & Services -> OAuth consent screen** (External or Internal, add `openid`, `email`, `profile` scopes, and add test users while in Testing mode).
+3. Create **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID** (Application type: **Web application**).
+4. Configure **Authorized JavaScript origins**:
+   - Local development: `http://localhost:5173`
+   - Production: `https://<your-frontend-domain>`
+5. Configure **Authorized redirect URIs**:
+   - Local development: `http://localhost:5000/api/auth/google/callback`
+   - Production: `https://<your-backend-domain>/api/auth/google/callback`
+6. Add `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_CALLBACK_URL` to `server/.env`. Never expose `GOOGLE_CLIENT_SECRET` to the frontend.
+
+*(Implementation is complete; live Google sign-in requires configuring valid Google Cloud OAuth credentials in `server/.env`.)*
+
+### 7. Testing & Verification Commands
 
 ```powershell
 # Backend End-to-End Integration Suite (runs against qentra, cleans up ephemeral test records)

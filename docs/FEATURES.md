@@ -5,7 +5,7 @@
 - Public business discovery with search, category filter, and pagination (`/explore`)
 - Public business profile with operating hours, branches, services, and sorted/paginated reviews (`/explore/:slugOrId`)
 - Staff invitation preview & acceptance (`/staff/accept-invitation`)
-- Registration (`CUSTOMER` or `BUSINESS_OWNER`) and Login (`/register`, `/login`)
+- Registration (`CUSTOMER` or `BUSINESS_OWNER`) and Login (`/register`, `/login`), including server-side Google OAuth 2.0 / OIDC with PKCE (`Continue with Google`)
 
 ## Customer (`CUSTOMER`)
 - Personalized dashboard with active tickets, upcoming appointments, lifetime visit count, and service recommendations (`/dashboard`)

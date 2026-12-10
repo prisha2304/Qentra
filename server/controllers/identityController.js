@@ -37,6 +37,7 @@ const formatUserIdentity = (user) => ({
   name: user.name,
   email: user.email,
   role: user.role,
+  authProvider: user.authProvider || 'local',
   isActive: user.isActive,
   phone: user.phone || '',
   phoneVerified: Boolean(user.phoneVerified),

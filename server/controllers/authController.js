@@ -12,6 +12,7 @@ const formatSafeUser = (user) => ({
   name: user.name,
   email: user.email,
   role: user.role,
+  authProvider: user.authProvider || 'local',
   isActive: user.isActive,
   phone: user.phone || '',
   phoneVerified: Boolean(user.phoneVerified),
@@ -117,6 +118,11 @@ export const login = asyncHandler(async (req, res) => {
   if (!user) {
     res.status(401);
     throw new Error('Invalid email or password');
+  }
+
+  if (!user.password) {
+    res.status(401);
+    throw new Error('This account uses Google Sign-In. Please continue with Google.');
   }
 
   const isPasswordMatch = await user.comparePassword(String(password));

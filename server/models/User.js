@@ -32,8 +32,23 @@ const userSchema = new mongoose.Schema(
     },
     password: {
       type: String,
-      required: [true, 'Password is required'],
+      required: [
+        function passwordRequired() {
+          return this.authProvider !== 'google';
+        },
+        'Password is required',
+      ],
       minlength: [8, 'Password must be at least 8 characters'],
+      select: false,
+    },
+    authProvider: {
+      type: String,
+      enum: ['local', 'google', 'both'],
+      default: 'local',
+    },
+    googleId: {
+      type: String,
+      default: null,
       select: false,
     },
     role: {
@@ -109,6 +124,7 @@ const userSchema = new mongoose.Schema(
       transform(_doc, ret) {
         delete ret.password;
         delete ret.avatarStorageKey;
+        delete ret.googleId;
         delete ret.__v;
         return ret;
       },
@@ -117,6 +133,7 @@ const userSchema = new mongoose.Schema(
       transform(_doc, ret) {
         delete ret.password;
         delete ret.avatarStorageKey;
+        delete ret.googleId;
         delete ret.__v;
         return ret;
       },
@@ -142,6 +159,14 @@ userSchema.index(
   {
     unique: true,
     partialFilterExpression: { phoneVerified: true, phone: { $gt: '' } },
+  }
+);
+
+userSchema.index(
+  { googleId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { googleId: { $type: 'string' } },
   }
 );
 

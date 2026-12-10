@@ -8,6 +8,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
+import GoogleAuthButton from '../components/GoogleAuthButton';
 import { useAuth } from '../context/authContextValue';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -248,6 +249,18 @@ export default function RegisterPage() {
           )}
         </button>
       </form>
+
+      <div className="my-5 flex items-center gap-3">
+        <div className="h-px flex-1 bg-slate-200" />
+        <span className="text-xs font-medium uppercase tracking-wider text-slate-400">or</span>
+        <div className="h-px flex-1 bg-slate-200" />
+      </div>
+
+      <GoogleAuthButton
+        redirectTo={redirectTo}
+        disabled={isSubmitting}
+        onError={(msg) => setApiError(msg)}
+      />
 
       <p className="mt-6 text-center text-sm text-slate-600">
         Already have an account?{' '}

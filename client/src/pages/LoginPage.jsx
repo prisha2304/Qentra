@@ -1,16 +1,30 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
+import GoogleAuthButton from '../components/GoogleAuthButton';
 import { useAuth } from '../context/authContextValue';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const OAUTH_ERROR_MESSAGES = {
+  cancelled: 'Google sign-in was cancelled.',
+  invalid_state: 'Security verification failed. Please try signing in with Google again.',
+  unverified_email: 'Your Google account email must be verified to sign in.',
+  account_conflict: 'This email is already linked to a different Google account.',
+  account_inactive: 'Your account is inactive. Please contact support.',
+  oauth_not_configured: 'Google Sign-In is not configured on this server.',
+  provider_error: 'Google authentication returned an error. Please try again.',
+  oauth_failed: 'Unable to complete Google sign-in. Please try again.',
+};
 
 export default function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const redirectTo = location.state?.from?.pathname || '/dashboard';
+  const oauthErrorParam = searchParams.get('oauthError');
 
   const [formData, setFormData] = useState({
     email: '',
@@ -18,7 +32,9 @@ export default function LoginPage() {
   });
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
-  const [apiError, setApiError] = useState('');
+  const [apiError, setApiError] = useState(
+    oauthErrorParam ? OAUTH_ERROR_MESSAGES[oauthErrorParam] || OAUTH_ERROR_MESSAGES.oauth_failed : ''
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const validate = () => {
@@ -170,6 +186,18 @@ export default function LoginPage() {
           )}
         </button>
       </form>
+
+      <div className="my-5 flex items-center gap-3">
+        <div className="h-px flex-1 bg-slate-200" />
+        <span className="text-xs font-medium uppercase tracking-wider text-slate-400">or</span>
+        <div className="h-px flex-1 bg-slate-200" />
+      </div>
+
+      <GoogleAuthButton
+        redirectTo={redirectTo}
+        disabled={isSubmitting}
+        onError={(msg) => setApiError(msg)}
+      />
 
       <p className="mt-6 text-center text-sm text-slate-600">
         Don&apos;t have an account?{' '}
