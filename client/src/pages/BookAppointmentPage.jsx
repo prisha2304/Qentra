@@ -52,12 +52,15 @@ export default function BookAppointmentPage() {
             const bizBranches = matchedBiz.branches || [];
             const matchedBranch =
               bizBranches.find((br) => br._id === initialBranchParam) || bizBranches[0];
-            const bizServices = matchedBiz.services || [];
+            const branchId = matchedBranch?._id || '';
+            const bizServices = (matchedBiz.services || []).filter(
+              (sv) => !sv.branch || sv.branch === branchId
+            );
             const matchedService =
               bizServices.find((sv) => sv._id === initialServiceParam) || bizServices[0];
 
             setSelectedBizId(matchedBiz._id || matchedBiz.id);
-            setSelectedBranchId(matchedBranch?._id || '');
+            setSelectedBranchId(branchId);
             setSelectedServiceId(matchedService?._id || '');
           }
         }
@@ -203,8 +206,12 @@ export default function BookAppointmentPage() {
                     const nextId = e.target.value;
                     setSelectedBizId(nextId);
                     const biz = businesses.find((b) => (b._id || b.id) === nextId);
-                    setSelectedBranchId(biz?.branches?.[0]?._id || '');
-                    setSelectedServiceId(biz?.services?.[0]?._id || '');
+                    const nextBranchId = biz?.branches?.[0]?._id || '';
+                    const validServices = (biz?.services || []).filter(
+                      (s) => !s.branch || s.branch === nextBranchId
+                    );
+                    setSelectedBranchId(nextBranchId);
+                    setSelectedServiceId(validServices[0]?._id || '');
                   }}
                   className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
                 >
@@ -220,7 +227,16 @@ export default function BookAppointmentPage() {
                 <label className="block text-sm font-medium text-slate-700">Branch</label>
                 <select
                   value={selectedBranchId}
-                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  onChange={(e) => {
+                    const nextBranchId = e.target.value;
+                    setSelectedBranchId(nextBranchId);
+                    const validServices = (currentBusiness?.services || []).filter(
+                      (s) => !s.branch || s.branch === nextBranchId
+                    );
+                    if (!validServices.some((s) => s._id === selectedServiceId)) {
+                      setSelectedServiceId(validServices[0]?._id || '');
+                    }
+                  }}
                   className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
                 >
                   {availableBranches.length === 0 ? (

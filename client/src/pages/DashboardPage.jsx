@@ -6,19 +6,18 @@ import {
   Calendar,
   Clock,
   Compass,
-  FileText,
   Heart,
   ListOrdered,
   MapPin,
   PlusCircle,
   QrCode,
   RefreshCw,
-  ShieldCheck,
   Ticket,
   Users,
 } from 'lucide-react';
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
+import PlatformAdminDashboard from '../components/PlatformAdminDashboard';
 import { useAuth } from '../context/authContextValue';
 
 function StatCard({ label, value, Icon }) {
@@ -497,49 +496,7 @@ export default function DashboardPage() {
           </div>
         )}
 
-        {!loading && summary && user?.role === 'PLATFORM_ADMIN' && (
-          <div className="space-y-8">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <StatCard
-                label="Total Users"
-                value={summary.stats?.totalUsers ?? 0}
-                Icon={Users}
-              />
-              <StatCard
-                label="Total Businesses"
-                value={summary.stats?.totalBusinesses ?? 0}
-                Icon={Building2}
-              />
-              <StatCard
-                label="Pending Approvals"
-                value={summary.stats?.pendingBusinesses ?? 0}
-                Icon={ShieldCheck}
-              />
-              <StatCard
-                label="Active Queues"
-                value={summary.stats?.activeQueues ?? 0}
-                Icon={ListOrdered}
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-3">
-              <Link
-                to="/admin/businesses"
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                Review Business Applications
-              </Link>
-              <Link
-                to="/audit-logs"
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <FileText className="h-4 w-4 text-indigo-600" />
-                Platform Audit Logs
-              </Link>
-            </div>
-          </div>
-        )}
+        {!loading && summary && user?.role === 'PLATFORM_ADMIN' && <PlatformAdminDashboard />}
       </main>
     </div>
   );

@@ -254,6 +254,20 @@ export default function ManageQueuesPage() {
   };
 
   const selectedQueue = queues.find((q) => (q._id || q.id) === selectedQueueId);
+  const selectedBusinessId =
+    selectedQueue?.business?._id || selectedQueue?.business?.id || selectedQueue?.business || '';
+  const eligibleTransferTargets = queues.filter((q) => {
+    const qid = q._id || q.id;
+    const qBizId = q.business?._id || q.business?.id || q.business || '';
+    const isFull = q.maxActiveTickets > 0 && (q.waitingCount || 0) >= q.maxActiveTickets;
+    return (
+      qid !== selectedQueueId &&
+      qBizId === selectedBusinessId &&
+      q.isActive !== false &&
+      !q.isPaused &&
+      !isFull
+    );
+  });
 
   const handleTogglePause = async () => {
     if (!selectedQueue) return;
@@ -307,7 +321,7 @@ export default function ManageQueuesPage() {
       setActionMsg(data.message);
       setTransferringId(null);
       setTransferTargetId('');
-      await loadTickets(selectedQueueId);
+      await Promise.all([loadQueues(), loadTickets(selectedQueueId)]);
     } catch (err) {
       setActionErr(err.response?.data?.message || 'Failed to transfer ticket.');
     } finally {
@@ -663,21 +677,29 @@ export default function ManageQueuesPage() {
                             >
                               No-Show
                             </button>
-                            {t.status === 'WAITING' && queues.length > 1 && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => {
-                                  setTransferringId(transferringId === tid ? null : tid);
-                                  const other = queues.find((q) => (q._id || q.id) !== selectedQueueId);
-                                  setTransferTargetId(other?._id || other?.id || '');
-                                }}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                              >
-                                <ArrowRightLeft className="h-3.5 w-3.5" />
-                                Transfer
-                              </button>
-                            )}
+                            {['WAITING', 'CALLED'].includes(t.status) &&
+                              eligibleTransferTargets.length > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    if (transferringId === tid) {
+                                      setTransferringId(null);
+                                      setTransferTargetId('');
+                                    } else {
+                                      setTransferringId(tid);
+                                      const firstTarget = eligibleTransferTargets[0];
+                                      setTransferTargetId(
+                                        firstTarget?._id || firstTarget?.id || ''
+                                      );
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                >
+                                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                                  Transfer
+                                </button>
+                              )}
                             <button
                               type="button"
                               disabled={busy}
@@ -688,31 +710,33 @@ export default function ManageQueuesPage() {
                             </button>
                           </div>
                         )}
-                        {transferringId === tid && (
-                          <div className="mt-2 flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
-                            <select
-                              value={transferTargetId}
-                              onChange={(e) => setTransferTargetId(e.target.value)}
-                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                            >
-                              {queues
-                                .filter((q) => (q._id || q.id) !== selectedQueueId)
-                                .map((q) => (
+                        {!isTerminal &&
+                          ['WAITING', 'CALLED'].includes(t.status) &&
+                          transferringId === tid &&
+                          eligibleTransferTargets.length > 0 && (
+                            <div className="mt-2 flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+                              <select
+                                value={transferTargetId}
+                                onChange={(e) => setTransferTargetId(e.target.value)}
+                                aria-label="Destination queue"
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                              >
+                                {eligibleTransferTargets.map((q) => (
                                   <option key={q._id || q.id} value={q._id || q.id}>
                                     {q.name} ({q.branch?.branchName})
                                   </option>
                                 ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={busy || !transferTargetId}
-                              onClick={() => handleTransferTicket(tid)}
-                              className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white"
-                            >
-                              Confirm Transfer
-                            </button>
-                          </div>
-                        )}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={busy || !transferTargetId}
+                                onClick={() => handleTransferTicket(tid)}
+                                className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                              >
+                                {busy ? 'Transferring...' : 'Confirm Transfer'}
+                              </button>
+                            </div>
+                          )}
                       </div>
                     );
                   })}
