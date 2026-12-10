@@ -64,21 +64,42 @@ export const getDashboardSummary = asyncHandler(async (req, res) => {
       }),
     ]);
 
-    const enrichedTickets = await Promise.all(
-      activeTickets.map(async (t) => {
-        const obj = t.toJSON();
-        if (t.status === TICKET_STATUSES.WAITING && t.queue) {
-          const ahead = await QueueTicket.countDocuments({
-            queue: t.queue._id,
+    const waitingQueueIds = [
+      ...new Set(
+        activeTickets
+          .filter((t) => t.status === TICKET_STATUSES.WAITING && t.queue)
+          .map((t) => t.queue._id.toString())
+      ),
+    ];
+
+    const allWaiting =
+      waitingQueueIds.length > 0
+        ? await QueueTicket.find({
+            queue: { $in: waitingQueueIds },
             status: TICKET_STATUSES.WAITING,
-            sequenceNumber: { $lt: t.sequenceNumber },
-          });
-          obj.position = ahead + 1;
-          obj.estimatedWaitMinutes = ahead * (t.queue.averageServiceMinutes || 15);
-        }
-        return obj;
-      })
-    );
+          })
+            .select('queue priority sequenceNumber')
+            .sort({ priority: -1, sequenceNumber: 1 })
+        : [];
+
+    const posMap = new Map();
+    const counters = new Map();
+    for (const wt of allWaiting) {
+      const qid = wt.queue.toString();
+      const pos = (counters.get(qid) || 0) + 1;
+      counters.set(qid, pos);
+      posMap.set(wt._id.toString(), pos);
+    }
+
+    const enrichedTickets = activeTickets.map((t) => {
+      const obj = t.toJSON();
+      if (t.status === TICKET_STATUSES.WAITING && t.queue) {
+        const pos = posMap.get(t._id.toString()) || 1;
+        obj.position = pos;
+        obj.estimatedWaitMinutes = (pos - 1) * (t.queue.averageServiceMinutes || 15);
+      }
+      return obj;
+    });
 
     return res.status(200).json({
       status: 'success',

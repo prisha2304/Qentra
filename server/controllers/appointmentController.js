@@ -808,12 +808,18 @@ export const downloadAppointmentConfirmation = asyncHandler(async (req, res) => 
     throw new Error('Appointment not found');
   }
 
-  if (
-    req.user.role === USER_ROLES.CUSTOMER &&
-    appointment.customer.toString() !== req.user.id
-  ) {
-    res.status(403);
-    throw new Error('Access denied.');
+  if (req.user.role === USER_ROLES.CUSTOMER) {
+    if (appointment.customer.toString() !== req.user.id) {
+      res.status(403);
+      throw new Error('Access denied.');
+    }
+  } else {
+    await verifyBusinessAndBranchAccess(
+      appointment.business._id,
+      appointment.branch._id,
+      req.user,
+      res
+    );
   }
 
   const formatIcsDate = (d) =>

@@ -35,6 +35,11 @@ export const findOwnedBusiness = async (
     );
   }
 
+  if (requireApproved && business.isSuspended) {
+    res.status(403);
+    throw new Error('Business is currently suspended.');
+  }
+
   return business;
 };
 
@@ -66,6 +71,11 @@ export const verifyBusinessAndBranchAccess = async (
     throw new Error(
       `Only approved businesses can perform this action (current status: ${business.approvalStatus}).`
     );
+  }
+
+  if (requireApproved && business.isSuspended) {
+    res.status(403);
+    throw new Error('Business is currently suspended.');
   }
 
   if (user.role === USER_ROLES.BUSINESS_OWNER) {

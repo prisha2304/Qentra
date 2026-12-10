@@ -20,10 +20,13 @@ import reviewRoutes from './routes/reviewRoutes.js';
 import customerRoutes from './routes/customerRoutes.js';
 import automationRoutes from './routes/automationRoutes.js';
 import { notFound, errorHandler } from './middleware/errorMiddleware.js';
+import { securityHeaders } from './middleware/securityMiddleware.js';
 import { initSocket } from './socket/socketHandler.js';
 import { startAutomationScheduler } from './services/automationService.js';
 
 const app = express();
+app.disable('x-powered-by');
+app.use(securityHeaders);
 const PORT = process.env.PORT || 5000;
 const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
 
@@ -68,5 +71,22 @@ const startServer = async () => {
     );
   });
 };
+
+const shutdown = async (signal) => {
+  console.log(`Received ${signal}. Shutting down gracefully...`);
+  httpServer.close(async () => {
+    const mongoose = (await import('mongoose')).default;
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close();
+    }
+    process.exit(0);
+  });
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection:', reason instanceof Error ? reason.message : reason);
+});
 
 startServer();

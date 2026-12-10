@@ -681,23 +681,44 @@ export const getMyTickets = asyncHandler(async (req, res) => {
     .sort({ joinedAt: -1 })
     .limit(50);
 
-  const enriched = await Promise.all(
-    tickets.map(async (t) => {
-      const obj = t.toJSON();
-      if (t.status === TICKET_STATUSES.WAITING && t.queue) {
-        const ahead = await QueueTicket.countDocuments({
-          queue: t.queue._id,
+  const waitingQueueIds = [
+    ...new Set(
+      tickets
+        .filter((t) => t.status === TICKET_STATUSES.WAITING && t.queue)
+        .map((t) => t.queue._id.toString())
+    ),
+  ];
+
+  const allWaitingInQueues =
+    waitingQueueIds.length > 0
+      ? await QueueTicket.find({
+          queue: { $in: waitingQueueIds },
           status: TICKET_STATUSES.WAITING,
-          sequenceNumber: { $lt: t.sequenceNumber },
-        });
-        obj.position = ahead + 1;
-        obj.estimatedWaitMinutes = ahead * (t.queue.averageServiceMinutes || 15);
-      } else {
-        obj.position = null;
-      }
-      return obj;
-    })
-  );
+        })
+          .select('queue priority sequenceNumber')
+          .sort({ priority: -1, sequenceNumber: 1 })
+      : [];
+
+  const posMap = new Map();
+  const queueCounters = new Map();
+  for (const wt of allWaitingInQueues) {
+    const qid = wt.queue.toString();
+    const pos = (queueCounters.get(qid) || 0) + 1;
+    queueCounters.set(qid, pos);
+    posMap.set(wt._id.toString(), pos);
+  }
+
+  const enriched = tickets.map((t) => {
+    const obj = t.toJSON();
+    if (t.status === TICKET_STATUSES.WAITING && t.queue) {
+      const pos = posMap.get(t._id.toString()) || 1;
+      obj.position = pos;
+      obj.estimatedWaitMinutes = (pos - 1) * (t.queue.averageServiceMinutes || 15);
+    } else {
+      obj.position = null;
+    }
+    return obj;
+  });
 
   return res.status(200).json({
     status: 'success',
