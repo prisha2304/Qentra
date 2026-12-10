@@ -566,13 +566,23 @@ async function seedDemoData() {
       });
     }
 
-    // Assign 3 staff members per business
+    // Assign 3 staff members per business with realistic workingHours & non-conflicting leaveDates
     const bizStaffIds = [];
     const staffRolesOrder = [
       STAFF_ROLES.MANAGER,
       STAFF_ROLES.RECEPTIONIST,
       STAFF_ROLES.SERVICE_PROVIDER,
     ];
+    const staffWorkingHours = {
+      monday: { isWorking: true, startTime: '09:00', endTime: '18:00' },
+      tuesday: { isWorking: true, startTime: '09:00', endTime: '18:00' },
+      wednesday: { isWorking: true, startTime: '09:00', endTime: '18:00' },
+      thursday: { isWorking: true, startTime: '09:00', endTime: '18:00' },
+      friday: { isWorking: true, startTime: '09:00', endTime: '18:00' },
+      saturday: { isWorking: true, startTime: '09:00', endTime: '18:00' },
+      sunday: { isWorking: true, startTime: '09:00', endTime: '18:00' },
+    };
+
     for (let k = 0; k < 3; k += 1) {
       const staffUserIndex = bIdx * 3 + k;
       const staffUserId = staffUserIds[staffUserIndex];
@@ -580,6 +590,11 @@ async function seedDemoData() {
         k === 0
           ? bizBranches.map((b) => b._id)
           : [bizBranches[k % bizBranches.length]._id];
+
+      // Leave date is 18+ days in the future so it never conflicts with seeded appointments (max +10d)
+      const leaveDateStr = new Date(Date.now() + (18 + k) * 86400000)
+        .toISOString()
+        .slice(0, 10);
 
       const membership = await StaffMembership.create({
         business: biz._id,
@@ -593,6 +608,8 @@ async function seedDemoData() {
           canViewAnalytics: k === 0,
         },
         assignedBranches,
+        workingHours: staffWorkingHours,
+        leaveDates: k === 2 ? [{ date: leaveDateStr, reason: 'Scheduled PTO' }] : [],
         status: STAFF_STATUSES.ACTIVE,
         invitedBy: ownerId,
         acceptedAt: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000),
@@ -600,23 +617,38 @@ async function seedDemoData() {
       });
       bizStaffIds.push(staffUserId);
 
-      auditLogs.push({
-        actor: ownerId,
-        actorRole: USER_ROLES.BUSINESS_OWNER,
-        action: 'STAFF_INVITED',
-        entityType: 'StaffMembership',
-        entityId: membership._id,
-        business: biz._id,
-        metadata: { email: membership.email, staffRole: membership.staffRole },
-        isDemo: true,
-      });
+      auditLogs.push(
+        {
+          actor: ownerId,
+          actorRole: USER_ROLES.BUSINESS_OWNER,
+          action: 'STAFF_INVITED',
+          entityType: 'StaffMembership',
+          entityId: membership._id,
+          business: biz._id,
+          metadata: { email: membership.email, staffRole: membership.staffRole },
+          isDemo: true,
+        },
+        {
+          actor: ownerId,
+          actorRole: USER_ROLES.BUSINESS_OWNER,
+          action: 'STAFF_SCHEDULE_UPDATED',
+          entityType: 'StaffMembership',
+          entityId: membership._id,
+          business: biz._id,
+          metadata: { staffEmail: membership.email },
+          isDemo: true,
+        }
+      );
     }
     staffByBusiness.set(biz._id.toString(), bizStaffIds);
 
-    // Create 1-2 queues per branch
+    // Create queues per branch with varied load, priority, and pause settings
     for (let brIdx = 0; brIdx < bizBranches.length; brIdx += 1) {
       const branch = bizBranches[brIdx];
       const svc = bizServices[brIdx % bizServices.length];
+      const isCarePointMidtown = bIdx === 0 && brIdx === 0;
+      const isPausedQueue = bIdx === 0 && brIdx === 2;
+
       const queue = await Queue.create({
         business: biz._id,
         branch: branch._id,
@@ -624,19 +656,46 @@ async function seedDemoData() {
         name: `${branch.branchName} Desk`,
         ticketPrefix: bp.businessName.slice(0, 1).toUpperCase(),
         averageServiceMinutes: svc.durationMinutes,
+        maxActiveTickets: isCarePointMidtown ? 25 : 20,
+        isPaused: isPausedQueue,
+        priorityEnabled: bIdx === 0 || bIdx === 2,
+        staleExpiryMinutes: 180,
         nextSequence: 0,
         isActive: true,
         isDemo: true,
       });
       allQueues.push({ queue, biz, branch, svc });
+
+      if (isPausedQueue || isCarePointMidtown) {
+        auditLogs.push({
+          actor: ownerId,
+          actorRole: USER_ROLES.BUSINESS_OWNER,
+          action: 'QUEUE_SETTINGS_UPDATED',
+          entityType: 'Queue',
+          entityId: queue._id,
+          business: biz._id,
+          branch: branch._id,
+          metadata: {
+            isPaused: isPausedQueue,
+            priorityEnabled: queue.priorityEnabled,
+            maxActiveTickets: queue.maxActiveTickets,
+          },
+          isDemo: true,
+        });
+      }
     }
   }
 
-  // Favorite 2 businesses for first 10 customers
+  // Favorite 2 businesses and 2 services for first 10 customers
   for (let i = 0; i < 10; i += 1) {
     await User.updateOne(
       { _id: customerIds[i] },
-      { $set: { favoriteBusinesses: [createdBusinesses[0]._id, createdBusinesses[1]._id] } }
+      {
+        $set: {
+          favoriteBusinesses: [createdBusinesses[0]._id, createdBusinesses[1]._id],
+          favoriteServices: [allServices[0]._id, allServices[4]._id],
+        },
+      }
     );
   }
 
@@ -676,8 +735,9 @@ async function seedDemoData() {
       });
     }
 
-    // 1 CALLED + 2 WAITING active tickets on the first 6 queues
-    if (qIdx < 6) {
+    // Active tickets: 8 waiting on Queue 0 (HIGH/MODERATE load), 4 on Queue 1, 2 on Queues 3-5
+    const waitingTarget = qIdx === 0 ? 8 : qIdx === 1 ? 4 : qIdx < 6 && !queue.isPaused ? 2 : 0;
+    if (waitingTarget > 0) {
       seq += 1;
       const calledCust = customerIds[(qIdx * 3 + 10) % customerIds.length];
       ticketsToInsert.push({
@@ -695,7 +755,7 @@ async function seedDemoData() {
         isDemo: true,
       });
 
-      for (let w = 0; w < 2; w += 1) {
+      for (let w = 0; w < waitingTarget; w += 1) {
         seq += 1;
         const waitCust = customerIds[(qIdx * 3 + 15 + w) % customerIds.length];
         ticketsToInsert.push({
@@ -707,7 +767,8 @@ async function seedDemoData() {
           ticketNumber: `${queue.ticketPrefix}-${String(seq).padStart(3, '0')}`,
           sequenceNumber: seq,
           status: TICKET_STATUSES.WAITING,
-          joinedAt: new Date(Date.now() - (10 - w * 4) * 60 * 1000),
+          priority: queue.priorityEnabled && w === 0 ? 1 : 0,
+          joinedAt: new Date(Date.now() - (15 - Math.min(w, 10)) * 60 * 1000),
           estimatedWaitMinutes: (w + 1) * queue.averageServiceMinutes,
           isDemo: true,
         });
@@ -828,14 +889,24 @@ async function seedDemoData() {
     await Review.insertMany(reviewsToInsert);
   }
 
-  // 6. Seed Notifications & AuditLogs
+  // 6. Seed Notifications (including reminders & queue alerts) & AuditLogs
   for (let i = 0; i < 15; i += 1) {
     notifications.push({
       recipient: customerIds[i],
-      type: NOTIFICATION_TYPES.APPOINTMENT_BOOKED,
-      title: 'Upcoming appointment confirmed',
+      type: i % 3 === 0 ? NOTIFICATION_TYPES.APPOINTMENT_REMINDER : NOTIFICATION_TYPES.APPOINTMENT_BOOKED,
+      title: i % 3 === 0 ? 'Appointment reminder (24h)' : 'Upcoming appointment confirmed',
       message: 'Your demo appointment is confirmed. View details in My Appointments.',
       isRead: i % 3 === 0,
+      isDemo: true,
+    });
+  }
+  for (let i = 0; i < 5; i += 1) {
+    notifications.push({
+      recipient: customerIds[i],
+      type: NOTIFICATION_TYPES.QUEUE_REMINDER,
+      title: 'Queue position update',
+      message: 'You are nearing the front of the queue.',
+      isRead: false,
       isDemo: true,
     });
   }
@@ -855,8 +926,24 @@ async function seedDemoData() {
     AuditLog.insertMany(auditLogs),
   ]);
 
+  // 7. Integrity verification report
+  const [orphanBranches, orphanServices, orphanQueues, orphanTickets, orphanAppointments] =
+    await Promise.all([
+      Branch.countDocuments({ isDemo: true, business: { $nin: createdBusinesses.map((b) => b._id) } }),
+      Service.countDocuments({ isDemo: true, business: { $nin: createdBusinesses.map((b) => b._id) } }),
+      Queue.countDocuments({ isDemo: true, branch: { $nin: allBranches.map((b) => b._id) } }),
+      QueueTicket.countDocuments({ isDemo: true, queue: { $nin: allQueues.map((q) => q.queue._id) } }),
+      Appointment.countDocuments({ isDemo: true, branch: { $nin: allBranches.map((b) => b._id) } }),
+    ]);
+
   console.log('Demo data seeded successfully into database "qentra".');
   await printCounts('Final seeded demo record counts');
+  console.log('\nIntegrity verification:');
+  console.log(`- Orphan branches: ${orphanBranches}`);
+  console.log(`- Orphan services: ${orphanServices}`);
+  console.log(`- Orphan queues: ${orphanQueues}`);
+  console.log(`- Orphan tickets: ${orphanTickets}`);
+  console.log(`- Orphan appointments: ${orphanAppointments}`);
 }
 
 const run = async () => {

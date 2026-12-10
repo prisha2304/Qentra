@@ -573,6 +573,18 @@ export const rescheduleMyAppointment = asyncHandler(async (req, res) => {
     throw new Error(`Cannot reschedule an appointment with status ${appointment.status}`);
   }
 
+  if (
+    !appointment.business?.isActive ||
+    appointment.business?.isSuspended ||
+    !appointment.branch?.isActive ||
+    !appointment.service?.isActive
+  ) {
+    res.status(403);
+    throw new Error(
+      'Cannot reschedule because the business, branch, or service is currently inactive or suspended.'
+    );
+  }
+
   const reschedDeadlineMin =
     appointment.business?.bookingPolicies?.reschedulingDeadlineMinutes || 0;
   if (reschedDeadlineMin > 0) {

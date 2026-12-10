@@ -182,10 +182,14 @@ export const createQueue = asyncHandler(async (req, res) => {
       res.status(400);
       throw new Error('Invalid serviceId');
     }
-    const service = await Service.findOne({ _id: serviceId, business: businessId });
+    const service = await Service.findOne({
+      _id: serviceId,
+      business: businessId,
+      isActive: true,
+    });
     if (!service) {
       res.status(404);
-      throw new Error('Service not found for this business');
+      throw new Error('Active service not found for this business');
     }
     validServiceId = service._id;
   }
@@ -317,19 +321,27 @@ export const getAvailableQueues = asyncHandler(async (req, res) => {
   const approvedBusinesses = await Business.find({
     approvalStatus: APPROVAL_STATUSES.APPROVED,
     isActive: true,
+    isSuspended: { $ne: true },
   }).select('_id');
   const approvedIds = approvedBusinesses.map((b) => b._id);
 
+  const activeBranches = await Branch.find({
+    business: { $in: approvedIds },
+    isActive: true,
+  }).select('_id');
+  const activeBranchIds = activeBranches.map((b) => b._id);
+
   const filter = {
     business: businessId || { $in: approvedIds },
+    branch: branchId || { $in: activeBranchIds },
     isActive: true,
   };
 
   if (businessId && !approvedIds.some((id) => id.toString() === String(businessId))) {
     return res.status(200).json({ status: 'success', queues: [] });
   }
-  if (branchId) {
-    filter.branch = branchId;
+  if (branchId && !activeBranchIds.some((id) => id.toString() === String(branchId))) {
+    return res.status(200).json({ status: 'success', queues: [] });
   }
 
   const queues = await Queue.find(filter)
@@ -389,6 +401,21 @@ const issueTicketAtomic = async ({
   if (!preCheckQueue || !preCheckQueue.isActive) {
     res.status(404);
     throw new Error('Active queue not found');
+  }
+
+  const [bizCheck, branchCheck] = await Promise.all([
+    Business.findOne({
+      _id: preCheckQueue.business,
+      approvalStatus: APPROVAL_STATUSES.APPROVED,
+      isActive: true,
+      isSuspended: { $ne: true },
+    }).select('_id'),
+    Branch.findOne({ _id: preCheckQueue.branch, isActive: true }).select('_id'),
+  ]);
+
+  if (!bizCheck || !branchCheck) {
+    res.status(403);
+    throw new Error('Queue is unavailable because the business or branch is inactive or suspended.');
   }
 
   if (preCheckQueue.isPaused) {
