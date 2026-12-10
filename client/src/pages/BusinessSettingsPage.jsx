@@ -33,7 +33,8 @@ export default function BusinessSettingsPage() {
   const [timezone, setTimezone] = useState('UTC');
   const [operatingHours, setOperatingHours] = useState({});
   const [policies, setPolicies] = useState({
-    slotIntervalMinutes: 30,
+    slotIntervalMinutes: 60,
+    maxDailyAppointmentsPerBranch: 8,
     bufferMinutes: 0,
     minAdvanceMinutes: 0,
     maxAdvanceDays: 60,
@@ -106,6 +107,7 @@ export default function BusinessSettingsPage() {
           operatingHours,
           bookingPolicies: {
             slotIntervalMinutes: Number(policies.slotIntervalMinutes),
+            maxDailyAppointmentsPerBranch: Number(policies.maxDailyAppointmentsPerBranch || 8),
             bufferMinutes: Number(policies.bufferMinutes),
             minAdvanceMinutes: Number(policies.minAdvanceMinutes),
             maxAdvanceDays: Number(policies.maxAdvanceDays),
@@ -269,6 +271,24 @@ export default function BusinessSettingsPage() {
                     value={policies.slotIntervalMinutes}
                     onChange={(e) =>
                       setPolicies((p) => ({ ...p, slotIntervalMinutes: e.target.value }))
+                    }
+                    className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Daily Limit / Branch
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={policies.maxDailyAppointmentsPerBranch ?? 8}
+                    onChange={(e) =>
+                      setPolicies((p) => ({
+                        ...p,
+                        maxDailyAppointmentsPerBranch: e.target.value,
+                      }))
                     }
                     className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />

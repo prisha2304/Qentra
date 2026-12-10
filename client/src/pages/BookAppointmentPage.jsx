@@ -31,6 +31,7 @@ export default function BookAppointmentPage() {
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [date, setDate] = useState(getTomorrowDateStr());
   const [slots, setSlots] = useState([]);
+  const [slotNotice, setSlotNotice] = useState('');
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState('');
   const [notes, setNotes] = useState('');
@@ -95,6 +96,13 @@ export default function BookAppointmentPage() {
         if (!ignore) {
           setSlots(data.slots || []);
           setSelectedSlot('');
+          if (data.dailyLimitReached) {
+            setSlotNotice('Daily appointment limit reached for this branch. Please try another date.');
+          } else if (data.isOpen === false) {
+            setSlotNotice(data.closedReason || 'Branch is closed on this date.');
+          } else {
+            setSlotNotice('');
+          }
         }
       })
       .catch(() => {
@@ -270,7 +278,7 @@ export default function BookAppointmentPage() {
                 <p className="text-xs text-slate-500">Loading time slots...</p>
               ) : slots.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  Select a branch, service, and date to view slots.
+                  {slotNotice || 'Select a branch, service, and date to view slots.'}
                 </p>
               ) : (
                 <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
@@ -323,7 +331,7 @@ export default function BookAppointmentPage() {
                 ) : (
                   <CheckCircle2 className="h-4 w-4" />
                 )}
-                Confirm Booking
+                Submit Appointment Request
               </button>
             </div>
           </form>

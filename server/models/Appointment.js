@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 export const APPOINTMENT_STATUSES = {
   PENDING: 'PENDING',
   CONFIRMED: 'CONFIRMED',
+  REJECTED: 'REJECTED',
   COMPLETED: 'COMPLETED',
   CANCELLED: 'CANCELLED',
   NO_SHOW: 'NO_SHOW',
@@ -51,7 +52,22 @@ const appointmentSchema = new mongoose.Schema(
     status: {
       type: String,
       enum: Object.values(APPOINTMENT_STATUSES),
-      default: APPOINTMENT_STATUSES.CONFIRMED,
+      default: APPOINTMENT_STATUSES.PENDING,
+    },
+    rejectionReason: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 500,
+    },
+    reviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
     },
     notes: {
       type: String,

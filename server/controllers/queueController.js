@@ -335,6 +335,7 @@ export const getAvailableQueues = asyncHandler(async (req, res) => {
     business: businessId || { $in: approvedIds },
     branch: branchId || { $in: activeBranchIds },
     isActive: true,
+    name: { $not: /^E2E Queue \d+$/i },
   };
 
   if (businessId && !approvedIds.some((id) => id.toString() === String(businessId))) {
@@ -361,9 +362,11 @@ export const getAvailableQueues = asyncHandler(async (req, res) => {
     status: 'success',
     queues: queues.map((q) => {
       const waitingCount = countMap.get(q._id.toString()) || 0;
+      const isFull = q.maxActiveTickets > 0 && waitingCount >= q.maxActiveTickets;
       return {
         ...q.toJSON(),
         waitingCount,
+        isFull,
         loadIndicator: computeQueueLoad(waitingCount, q.maxActiveTickets),
         estimatedWaitMinutes: waitingCount * (q.averageServiceMinutes || 15),
       };

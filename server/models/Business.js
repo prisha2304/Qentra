@@ -160,7 +160,8 @@ const businessSchema = new mongoose.Schema(
       sunday: { type: dayScheduleSchema, default: () => ({}) },
     },
     bookingPolicies: {
-      slotIntervalMinutes: { type: Number, default: 30, min: 5, max: 120 },
+      slotIntervalMinutes: { type: Number, default: 60, min: 5, max: 120 },
+      maxDailyAppointmentsPerBranch: { type: Number, default: 8, min: 1, max: 100 },
       bufferMinutes: { type: Number, default: 0, min: 0, max: 120 },
       minAdvanceMinutes: { type: Number, default: 0, min: 0, max: 10080 },
       maxAdvanceDays: { type: Number, default: 60, min: 1, max: 365 },

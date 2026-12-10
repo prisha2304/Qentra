@@ -24,14 +24,15 @@ import {
 const VALID_APPOINTMENT_TRANSITIONS = {
   [APPOINTMENT_STATUSES.PENDING]: [
     APPOINTMENT_STATUSES.CONFIRMED,
+    APPOINTMENT_STATUSES.REJECTED,
     APPOINTMENT_STATUSES.CANCELLED,
-    APPOINTMENT_STATUSES.NO_SHOW,
   ],
   [APPOINTMENT_STATUSES.CONFIRMED]: [
     APPOINTMENT_STATUSES.COMPLETED,
     APPOINTMENT_STATUSES.CANCELLED,
     APPOINTMENT_STATUSES.NO_SHOW,
   ],
+  [APPOINTMENT_STATUSES.REJECTED]: [],
   [APPOINTMENT_STATUSES.COMPLETED]: [],
   [APPOINTMENT_STATUSES.CANCELLED]: [],
   [APPOINTMENT_STATUSES.NO_SHOW]: [],
@@ -197,7 +198,8 @@ export const getAvailableSlots = asyncHandler(async (req, res) => {
   }
 
   const policies = business.bookingPolicies || {};
-  const intervalMin = policies.slotIntervalMinutes || 30;
+  const intervalMin = policies.slotIntervalMinutes || 60;
+  const maxDaily = policies.maxDailyAppointmentsPerBranch || 8;
   const bufferMs = (policies.bufferMinutes || 0) * 60 * 1000;
   const minAdvanceMs = (policies.minAdvanceMinutes || 0) * 60 * 1000;
   const maxAdvanceMs = (policies.maxAdvanceDays || 60) * 24 * 60 * 60 * 1000;
@@ -206,6 +208,24 @@ export const getAvailableSlots = asyncHandler(async (req, res) => {
   const closeMin = parseTimeToMinutes(schedule.closeTime);
   const dayWindowStart = zonedLocalToUtc(String(date), openMin, schedule.timeZone);
   const dayWindowEnd = zonedLocalToUtc(String(date), closeMin, schedule.timeZone);
+
+  const dayActiveCount = await Appointment.countDocuments({
+    branch: branchId,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+    startTime: { $gte: dayWindowStart, $lt: dayWindowEnd },
+  });
+
+  if (dayActiveCount >= maxDaily) {
+    return res.status(200).json({
+      status: 'success',
+      date,
+      timeZone: schedule.timeZone,
+      isOpen: true,
+      dailyLimitReached: true,
+      durationMinutes: service.durationMinutes,
+      slots: [],
+    });
+  }
 
   const bookingQuery = {
     branch: branchId,
@@ -392,6 +412,21 @@ export const bookAppointment = asyncHandler(async (req, res) => {
     res,
   });
 
+  const maxDaily = business.bookingPolicies?.maxDailyAppointmentsPerBranch || 8;
+  const dayStart = new Date(
+    Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate(), 0, 0, 0, 0)
+  );
+  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+  const dayActiveCount = await Appointment.countDocuments({
+    branch: branch._id,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+    startTime: { $gte: dayStart, $lt: dayEnd },
+  });
+  if (dayActiveCount >= maxDaily) {
+    res.status(409);
+    throw new Error('Daily appointment limit reached for this branch. Please choose another date.');
+  }
+
   let appointment;
   try {
     appointment = await Appointment.create({
@@ -402,7 +437,7 @@ export const bookAppointment = asyncHandler(async (req, res) => {
       staffMember: validStaffId,
       startTime: startDate,
       endTime: endDate,
-      status: APPOINTMENT_STATUSES.CONFIRMED,
+      status: APPOINTMENT_STATUSES.PENDING,
       notes: String(notes).trim(),
       idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
     });
@@ -424,25 +459,28 @@ export const bookAppointment = asyncHandler(async (req, res) => {
     createNotification({
       recipient: req.user.id,
       type: NOTIFICATION_TYPES.APPOINTMENT_BOOKED,
-      title: `Appointment confirmed: ${service.serviceName}`,
-      message: `Booked at ${business.businessName} (${branch.branchName}) on ${startDate.toUTCString()}.`,
-      metadata: { appointmentId: appointment._id.toString() },
+      title: `Appointment request submitted: ${service.serviceName}`,
+      message: `Requested at ${business.businessName} (${branch.branchName}) on ${startDate.toUTCString()}. Waiting for business confirmation.`,
+      metadata: { appointmentId: appointment._id.toString(), status: APPOINTMENT_STATUSES.PENDING },
+      dedupeKey: `appt-req-cust:${appointment._id}`,
     }),
     createNotification({
       recipient: business.owner,
       type: NOTIFICATION_TYPES.APPOINTMENT_BOOKED,
-      title: `New appointment: ${service.serviceName}`,
-      message: `A customer booked ${service.serviceName} at ${branch.branchName}.`,
+      title: `New appointment request: ${service.serviceName}`,
+      message: `A customer requested ${service.serviceName} at ${branch.branchName}. Review and accept or decline.`,
       metadata: {
         businessId: business._id.toString(),
         appointmentId: appointment._id.toString(),
+        status: APPOINTMENT_STATUSES.PENDING,
       },
+      dedupeKey: `appt-req-owner:${appointment._id}`,
     }),
   ]);
 
   return res.status(201).json({
     status: 'success',
-    message: 'Appointment booked successfully',
+    message: 'Appointment request submitted. Waiting for business confirmation.',
     appointment,
   });
 });
@@ -713,10 +751,11 @@ export const getManagedAppointments = asyncHandler(async (req, res) => {
  */
 export const updateAppointmentStatus = asyncHandler(async (req, res) => {
   const { appointmentId } = req.params;
-  const { status } = req.body;
+  const { status, rejectionReason = '' } = req.body;
 
   const allowedTargets = [
     APPOINTMENT_STATUSES.CONFIRMED,
+    APPOINTMENT_STATUSES.REJECTED,
     APPOINTMENT_STATUSES.COMPLETED,
     APPOINTMENT_STATUSES.CANCELLED,
     APPOINTMENT_STATUSES.NO_SHOW,
@@ -735,7 +774,7 @@ export const updateAppointmentStatus = asyncHandler(async (req, res) => {
 
   const appointment = await Appointment.findById(appointmentId).populate(
     'service',
-    'serviceName'
+    'serviceName durationMinutes'
   );
   if (!appointment) {
     res.status(404);
@@ -757,16 +796,106 @@ export const updateAppointmentStatus = asyncHandler(async (req, res) => {
       );
     }
   }
-  appointment.status = nextStatus;
-  await appointment.save();
+
+  // Revalidate availability and prevent concurrent confirmation conflicts
+  if (
+    previousStatus === APPOINTMENT_STATUSES.PENDING &&
+    nextStatus === APPOINTMENT_STATUSES.CONFIRMED
+  ) {
+    const [business, branch] = await Promise.all([
+      Business.findById(appointment.business),
+      Branch.findById(appointment.branch),
+    ]);
+    if (!business || !branch || !branch.isActive || business.isSuspended) {
+      res.status(400);
+      throw new Error('Business or branch is not active for confirmation.');
+    }
+
+    const { effectiveTz } = validateAppointmentWindow({
+      business,
+      branch,
+      startDate: appointment.startTime,
+      durationMinutes: appointment.service?.durationMinutes || 30,
+      res,
+    });
+
+    if (appointment.staffMember) {
+      const staffMembership = await StaffMembership.findOne({
+        business: appointment.business,
+        user: appointment.staffMember,
+        status: STAFF_STATUSES.ACTIVE,
+        assignedBranches: appointment.branch,
+      });
+      if (staffMembership) {
+        validateStaffAvailability(
+          staffMembership,
+          appointment.startTime,
+          appointment.endTime,
+          effectiveTz,
+          res
+        );
+      }
+    }
+
+    await ensureNoOverlap({
+      branchId: appointment.branch,
+      serviceId: appointment.service?._id || appointment.service,
+      staffMemberId: appointment.staffMember,
+      startDate: appointment.startTime,
+      endDate: appointment.endTime,
+      bufferMinutes: business.bookingPolicies?.bufferMinutes || 0,
+      excludeAppointmentId: appointment._id,
+      res,
+    });
+  }
+
+  const updateFields = { status: nextStatus };
+  if (
+    nextStatus === APPOINTMENT_STATUSES.CONFIRMED ||
+    nextStatus === APPOINTMENT_STATUSES.REJECTED
+  ) {
+    updateFields.reviewedBy = req.user.id;
+    updateFields.reviewedAt = new Date();
+  }
+  if (nextStatus === APPOINTMENT_STATUSES.REJECTED) {
+    updateFields.rejectionReason = String(rejectionReason).trim().slice(0, 500);
+  }
+
+  const updatedAppointment = await Appointment.findOneAndUpdate(
+    { _id: appointment._id, status: previousStatus },
+    { $set: updateFields },
+    { new: true }
+  ).populate('service', 'serviceName durationMinutes');
+
+  if (!updatedAppointment) {
+    res.status(409);
+    throw new Error('Appointment status was already updated by another request.');
+  }
+
+  const notifTitle =
+    nextStatus === APPOINTMENT_STATUSES.CONFIRMED
+      ? 'Appointment confirmed'
+      : nextStatus === APPOINTMENT_STATUSES.REJECTED
+        ? 'Appointment request declined'
+        : `Appointment ${nextStatus.toLowerCase()}`;
+
+  const notifMessage =
+    nextStatus === APPOINTMENT_STATUSES.REJECTED && updateFields.rejectionReason
+      ? `Your appointment request for ${appointment.service?.serviceName || 'service'} was declined: ${updateFields.rejectionReason}`
+      : `Your appointment for ${appointment.service?.serviceName || 'service'} is now ${nextStatus}.`;
 
   await Promise.all([
     createNotification({
       recipient: appointment.customer,
       type: NOTIFICATION_TYPES.APPOINTMENT_STATUS_CHANGED,
-      title: `Appointment ${nextStatus.toLowerCase()}`,
-      message: `Your appointment for ${appointment.service?.serviceName || 'service'} is now ${nextStatus}.`,
-      metadata: { appointmentId: appointment._id.toString(), status: nextStatus },
+      title: notifTitle,
+      message: notifMessage,
+      metadata: {
+        appointmentId: appointment._id.toString(),
+        status: nextStatus,
+        ...(updateFields.rejectionReason ? { rejectionReason: updateFields.rejectionReason } : {}),
+      },
+      dedupeKey: `appt-status:${appointment._id}:${nextStatus}`,
     }),
     recordAuditLog({
       actor: req.user.id,
@@ -783,7 +912,7 @@ export const updateAppointmentStatus = asyncHandler(async (req, res) => {
   return res.status(200).json({
     status: 'success',
     message: `Appointment marked as ${nextStatus}`,
-    appointment,
+    appointment: updatedAppointment,
   });
 });
 

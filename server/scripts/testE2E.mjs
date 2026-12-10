@@ -211,10 +211,56 @@ try {
       },
     });
     assert.equal(bookRes.status, 201, JSON.stringify(bookRes.data));
+    assert.equal(
+      bookRes.data.appointment.status,
+      'PENDING',
+      'New appointment must start as PENDING'
+    );
     bookedApptId = getId(bookRes.data.appointment);
     createdAppointmentIds.push(bookedApptId);
 
-    // Overlap prevention on same slot
+    // Owner accepts PENDING appointment -> CONFIRMED (concurrent second accept gets 400/409)
+    const [acc1, acc2] = await Promise.all([
+      apiReq(`/api/appointments/${bookedApptId}/status`, {
+        method: 'PATCH',
+        cookie: owner1.cookie,
+        body: { status: 'CONFIRMED' },
+      }),
+      apiReq(`/api/appointments/${bookedApptId}/status`, {
+        method: 'PATCH',
+        cookie: owner1.cookie,
+        body: { status: 'CONFIRMED' },
+      }),
+    ]);
+    const okCount = [acc1, acc2].filter((r) => r.status === 200).length;
+    assert.equal(okCount, 1, 'Concurrent PENDING -> CONFIRMED must succeed only once');
+
+    // Second booking -> Owner rejects with reason -> REJECTED
+    const rejBookRes = await apiReq('/api/appointments', {
+      method: 'POST',
+      cookie: customer2.cookie,
+      body: {
+        businessId: carePointId,
+        branchId: cpBranchId,
+        serviceId: cpServiceId,
+        startTime: slot2.startTime,
+        notes: 'Phase 12 E2E appointment',
+      },
+    });
+    assert.equal(rejBookRes.status, 201, JSON.stringify(rejBookRes.data));
+    const rejApptId = getId(rejBookRes.data.appointment);
+    createdAppointmentIds.push(rejApptId);
+
+    const rejRes = await apiReq(`/api/appointments/${rejApptId}/status`, {
+      method: 'PATCH',
+      cookie: owner1.cookie,
+      body: { status: 'REJECTED', rejectionReason: 'Doctor unavailable at that hour' },
+    });
+    assert.equal(rejRes.status, 200, JSON.stringify(rejRes.data));
+    assert.equal(rejRes.data.appointment.status, 'REJECTED');
+    assert.equal(rejRes.data.appointment.rejectionReason, 'Doctor unavailable at that hour');
+
+    // Overlap prevention on same slot1
     const overlapRes = await apiReq('/api/appointments', {
       method: 'POST',
       cookie: customer2.cookie,
@@ -227,7 +273,7 @@ try {
     });
     assert.equal(overlapRes.status, 409);
 
-    // Reschedule
+    // Reschedule bookedApptId to now-free slot2
     const reschedRes = await apiReq(`/api/appointments/${bookedApptId}/reschedule`, {
       method: 'PATCH',
       cookie: customer1.cookie,
@@ -661,6 +707,53 @@ try {
     sock.disconnect();
   });
 
+  await runTest('Customer: strict two-customer ticket & QR data isolation', async () => {
+    const availQ = await apiReq('/api/queues/available', { cookie: customer1.cookie });
+    assert.equal(availQ.status, 200);
+    const openQueues = (availQ.data.queues || []).filter((q) => !q.isPaused && !q.isFull);
+    assert.ok(openQueues.length >= 2, 'Expected at least 2 open queues for isolation test');
+
+    const [isoA, isoB] = await Promise.all([
+      registerTempUser('CUSTOMER', 'isoA'),
+      registerTempUser('CUSTOMER', 'isoB'),
+    ]);
+
+    const qAId = getId(openQueues[0]);
+    const qBId = getId(openQueues[1]);
+
+    const [jA, jB] = await Promise.all([
+      apiReq(`/api/queues/${qAId}/join`, { method: 'POST', cookie: isoA.cookie, body: {} }),
+      apiReq(`/api/queues/${qBId}/join`, { method: 'POST', cookie: isoB.cookie, body: {} }),
+    ]);
+    assert.equal(jA.status, 201, JSON.stringify(jA.data));
+    assert.equal(jB.status, 201, JSON.stringify(jB.data));
+    const tAId = getId(jA.data.ticket);
+    const tBId = getId(jB.data.ticket);
+    createdTicketIds.push(tAId, tBId);
+
+    const [myA, myB, dashA, dashB] = await Promise.all([
+      apiReq('/api/queues/my-tickets', { cookie: isoA.cookie }),
+      apiReq('/api/queues/my-tickets', { cookie: isoB.cookie }),
+      apiReq('/api/dashboard/summary', { cookie: isoA.cookie }),
+      apiReq('/api/dashboard/summary', { cookie: isoB.cookie }),
+    ]);
+
+    assert.equal(myA.data.tickets.length, 1);
+    assert.equal(getId(myA.data.tickets[0]), tAId);
+    assert.equal(myB.data.tickets.length, 1);
+    assert.equal(getId(myB.data.tickets[0]), tBId);
+    assert.equal(dashA.data.stats.activeTicketsCount, 1);
+    assert.equal(dashB.data.stats.activeTicketsCount, 1);
+
+    // Cross-customer ticket & QR access denied (403)
+    const [bViewsA, bCancelsA] = await Promise.all([
+      apiReq(`/api/queues/tickets/${tAId}`, { cookie: isoB.cookie }),
+      apiReq(`/api/queues/tickets/${tAId}/cancel`, { method: 'PATCH', cookie: isoB.cookie, body: {} }),
+    ]);
+    assert.equal(bViewsA.status, 403);
+    assert.equal(bCancelsA.status, 403);
+  });
+
   console.log(`\nE2E SUMMARY: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
 } finally {
@@ -685,6 +778,16 @@ try {
     if (qObjIds.length) {
       await db.collection('queuetickets').deleteMany({ queue: { $in: qObjIds } });
       await db.collection('queues').deleteMany({ _id: { $in: qObjIds } });
+    }
+    const orphanE2eQueues = await db
+      .collection('queues')
+      .find({ name: { $regex: /^E2E Queue \d+$/i } })
+      .project({ _id: 1 })
+      .toArray();
+    if (orphanE2eQueues.length) {
+      const orphanIds = orphanE2eQueues.map((q) => q._id);
+      await db.collection('queuetickets').deleteMany({ queue: { $in: orphanIds } });
+      await db.collection('queues').deleteMany({ _id: { $in: orphanIds } });
     }
     if (apptObjIds.length) {
       await db.collection('appointments').deleteMany({ _id: { $in: apptObjIds } });

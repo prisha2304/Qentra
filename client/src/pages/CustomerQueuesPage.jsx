@@ -13,9 +13,12 @@ import {
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
 import ConfirmDialog from '../components/ConfirmDialog';
+import { useAuth } from '../context/authContextValue';
 import { getSocket } from '../utils/socket';
 
 export default function CustomerQueuesPage() {
+  const { user } = useAuth();
+  const userId = user?._id || user?.id || null;
   const [searchParams, setSearchParams] = useSearchParams();
   const businessFilter = searchParams.get('businessId') || '';
   const [queues, setQueues] = useState([]);
@@ -41,6 +44,7 @@ export default function CustomerQueuesPage() {
   }, [businessFilter]);
 
   useEffect(() => {
+    if (!userId) return;
     let ignore = false;
 
     loadAll()
@@ -101,7 +105,7 @@ export default function CustomerQueuesPage() {
       socket.off('ticket:position', handlePosition);
       socket.off('queue:updated', handleQueueUpdated);
     };
-  }, [loadAll]);
+  }, [loadAll, userId]);
 
   const handleJoin = async (queueId) => {
     setActionErr('');
@@ -292,20 +296,47 @@ export default function CustomerQueuesPage() {
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {queues.map((q) => {
                     const qid = q._id || q.id;
+                    const alreadyJoined = activeTickets.some(
+                      (t) => (t.queue?._id || t.queue?.id || t.queue) === qid
+                    );
+                    const isUnavailable = Boolean(q.isPaused || q.isFull);
+                    const loadTone =
+                      q.loadIndicator === 'HIGH'
+                        ? 'bg-rose-50 text-rose-700'
+                        : q.loadIndicator === 'MODERATE'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-emerald-50 text-emerald-700';
+
                     return (
                       <div
                         key={qid}
-                        className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+                        className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-indigo-200"
                       >
                         <div>
-                          <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-                            {q.business?.businessName}
-                          </p>
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+                              {q.business?.businessName}
+                            </p>
+                            {q.isPaused ? (
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                Paused
+                              </span>
+                            ) : q.isFull ? (
+                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+                                Full
+                              </span>
+                            ) : (
+                              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${loadTone}`}>
+                                {q.loadIndicator || 'LOW'} Load
+                              </span>
+                            )}
+                          </div>
                           <h3 className="mt-1 text-base font-semibold text-slate-900">
                             {q.name}
                           </h3>
                           <p className="mt-1 text-xs text-slate-500">
                             {q.branch?.branchName} ({q.branch?.city})
+                            {q.service?.serviceName ? ` · ${q.service.serviceName}` : ''}
                           </p>
                           <div className="mt-3 flex items-center gap-4 text-xs text-slate-600">
                             <span>
@@ -319,12 +350,22 @@ export default function CustomerQueuesPage() {
 
                         <button
                           type="button"
-                          disabled={busyQueueId === qid}
+                          disabled={busyQueueId === qid || isUnavailable || alreadyJoined}
                           onClick={() => handleJoin(qid)}
-                          className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                          className={`mt-5 flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed ${
+                            isUnavailable || alreadyJoined
+                              ? 'border border-slate-200 bg-slate-100 text-slate-500'
+                              : 'bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60'
+                          }`}
                         >
                           {busyQueueId === qid && <Loader2 className="h-4 w-4 animate-spin" />}
-                          Join Queue
+                          {q.isPaused
+                            ? 'Queue Paused'
+                            : q.isFull
+                              ? 'Queue Full'
+                              : alreadyJoined
+                                ? 'Already in Queue'
+                                : 'Join Queue'}
                         </button>
                       </div>
                     );

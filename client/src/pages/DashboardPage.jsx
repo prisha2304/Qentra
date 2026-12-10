@@ -45,6 +45,7 @@ export default function DashboardPage() {
   const [error, setError] = useState('');
 
   const role = user?.role;
+  const userId = user?._id || user?.id || null;
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -66,6 +67,7 @@ export default function DashboardPage() {
   }, [role]);
 
   useEffect(() => {
+    if (!userId) return;
     let ignore = false;
     api
       .get('/dashboard/summary', { withCredentials: true })
@@ -96,7 +98,7 @@ export default function DashboardPage() {
     return () => {
       ignore = true;
     };
-  }, [role]);
+  }, [role, userId]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">

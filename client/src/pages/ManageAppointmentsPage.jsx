@@ -4,7 +4,30 @@ import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
 import { useAuth } from '../context/authContextValue';
 
-const STATUS_OPTIONS = ['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW'];
+const STATUS_OPTIONS = [
+  'ALL',
+  'PENDING',
+  'CONFIRMED',
+  'COMPLETED',
+  'REJECTED',
+  'CANCELLED',
+  'NO_SHOW',
+];
+
+const statusBadgeClass = (status) => {
+  switch (status) {
+    case 'PENDING':
+      return 'bg-amber-50 text-amber-800';
+    case 'CONFIRMED':
+      return 'bg-emerald-50 text-emerald-700';
+    case 'REJECTED':
+      return 'bg-rose-50 text-rose-700';
+    case 'COMPLETED':
+      return 'bg-indigo-50 text-indigo-700';
+    default:
+      return 'bg-slate-100 text-slate-700';
+  }
+};
 
 export default function ManageAppointmentsPage() {
   const { user } = useAuth();
@@ -16,6 +39,8 @@ export default function ManageAppointmentsPage() {
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [busyId, setBusyId] = useState(null);
+  const [rejectingId, setRejectingId] = useState(null);
+  const [rejectionReason, setRejectionReason] = useState('');
 
   useEffect(() => {
     if (user?.role === 'BUSINESS_STAFF') {
@@ -77,17 +102,25 @@ export default function ManageAppointmentsPage() {
     };
   }, [statusFilter, branchFilter, loadAppointments]);
 
-  const handleStatusUpdate = async (apptId, status) => {
+  const handleStatusUpdate = async (apptId, status, reason = '') => {
     setError('');
     setMsg('');
     setBusyId(apptId);
     try {
       await api.patch(
         `/appointments/${apptId}/status`,
-        { status },
+        { status, ...(reason ? { rejectionReason: reason } : {}) },
         { withCredentials: true }
       );
-      setMsg(`Appointment marked as ${status}.`);
+      setMsg(
+        status === 'CONFIRMED'
+          ? 'Appointment request accepted and confirmed.'
+          : status === 'REJECTED'
+            ? 'Appointment request declined.'
+            : `Appointment marked as ${status}.`
+      );
+      setRejectingId(null);
+      setRejectionReason('');
       const list = await loadAppointments(statusFilter, branchFilter);
       setAppointments(list);
     } catch (err) {
@@ -194,7 +227,11 @@ export default function ManageAppointmentsPage() {
                       <h2 className="text-base font-semibold text-slate-900">
                         {appt.service?.serviceName}
                       </h2>
-                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadgeClass(
+                          appt.status
+                        )}`}
+                      >
                         {appt.status}
                       </span>
                     </div>
@@ -204,21 +241,71 @@ export default function ManageAppointmentsPage() {
                     <p className="mt-1 text-xs text-slate-600">
                       Customer: <strong>{appt.customer?.name}</strong> ({appt.customer?.email})
                     </p>
+                    {appt.rejectionReason && (
+                      <p className="mt-1 text-xs text-rose-700">
+                        Declined reason: {appt.rejectionReason}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {['CONFIRMED', 'COMPLETED', 'NO_SHOW', 'CANCELLED'].map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        disabled={busyId === aid || appt.status === st}
-                        onClick={() => handleStatusUpdate(aid, st)}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
-                      >
-                        {st}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {appt.status === 'PENDING' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyId === aid}
+                          onClick={() => handleStatusUpdate(aid, 'CONFIRMED')}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-40"
+                        >
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === aid}
+                          onClick={() => {
+                            setRejectingId(rejectingId === aid ? null : aid);
+                            setRejectionReason('');
+                          }}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-40"
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+
+                    {appt.status === 'CONFIRMED' &&
+                      ['COMPLETED', 'NO_SHOW', 'CANCELLED'].map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          disabled={busyId === aid}
+                          onClick={() => handleStatusUpdate(aid, st)}
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          {st}
+                        </button>
+                      ))}
                   </div>
+
+                  {rejectingId === aid && (
+                    <div className="mt-3 flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                      <input
+                        type="text"
+                        value={rejectionReason}
+                        onChange={(e) => setRejectionReason(e.target.value)}
+                        placeholder="Optional reason for declining..."
+                        className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === aid}
+                        onClick={() => handleStatusUpdate(aid, 'REJECTED', rejectionReason.trim())}
+                        className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        Confirm Decline
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}

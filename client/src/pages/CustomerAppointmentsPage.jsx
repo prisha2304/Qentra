@@ -24,8 +24,11 @@ export default function CustomerAppointmentsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState(
-    location.state?.booked ? 'Appointment booked and confirmed!' : ''
+    location.state?.booked
+      ? 'Appointment request submitted. Waiting for business confirmation.'
+      : ''
   );
+  const [isPendingNotice] = useState(Boolean(location.state?.booked));
   const [busyId, setBusyId] = useState(null);
 
   const [rescheduleId, setRescheduleId] = useState(null);
@@ -180,8 +183,18 @@ export default function CustomerAppointmentsPage() {
         </div>
 
         {msg && (
-          <div className="mb-5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <div
+            className={`mb-5 flex items-center gap-2 rounded-xl border px-4 py-3 text-sm ${
+              isPendingNotice
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            {isPendingNotice ? (
+              <Clock className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
             <span>{msg}</span>
           </div>
         )}
@@ -234,8 +247,16 @@ export default function CustomerAppointmentsPage() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                              {appt.status}
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                appt.status === 'CONFIRMED'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : appt.status === 'PENDING'
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {appt.status === 'PENDING' ? 'Pending Confirmation' : appt.status}
                             </span>
                             <a
                               href={`${API_BASE}/appointments/${aid}/confirmation`}
@@ -346,9 +367,22 @@ export default function CustomerAppointmentsPage() {
                             <p className="text-xs text-slate-500">
                               {new Date(appt.startTime).toUTCString()}
                             </p>
+                            {appt.status === 'REJECTED' && appt.rejectionReason && (
+                              <p className="mt-1 text-xs text-rose-700">
+                                Declined reason: {appt.rejectionReason}
+                              </p>
+                            )}
                           </div>
                           <div className="flex items-center gap-2">
-                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                appt.status === 'REJECTED'
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : appt.status === 'COMPLETED'
+                                    ? 'bg-indigo-50 text-indigo-700'
+                                    : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
                               {appt.status}
                             </span>
                             {appt.status === 'COMPLETED' && (
