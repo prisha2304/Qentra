@@ -13,6 +13,7 @@ import {
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
 import ConfirmDialog from '../components/ConfirmDialog';
+import TravelEstimateBadge from '../components/TravelEstimateBadge';
 import { useAuth } from '../context/authContextValue';
 import { getSocket } from '../utils/socket';
 
@@ -21,6 +22,7 @@ export default function CustomerQueuesPage() {
   const userId = user?._id || user?.id || null;
   const [searchParams, setSearchParams] = useSearchParams();
   const businessFilter = searchParams.get('businessId') || '';
+  const [travelMode, setTravelMode] = useState('DRIVE');
   const [queues, setQueues] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -32,16 +34,17 @@ export default function CustomerQueuesPage() {
   const [confirmCancelId, setConfirmCancelId] = useState(null);
 
   const loadAll = useCallback(async () => {
-    const query = businessFilter ? `?businessId=${businessFilter}` : '';
+    const params = new URLSearchParams({ travelMode });
+    if (businessFilter) params.set('businessId', businessFilter);
     const [qRes, tRes] = await Promise.all([
-      api.get(`/queues/available${query}`, { withCredentials: true }),
-      api.get('/queues/my-tickets', { withCredentials: true }),
+      api.get(`/queues/available?${params.toString()}`, { withCredentials: true }),
+      api.get(`/queues/my-tickets?travelMode=${travelMode}`, { withCredentials: true }),
     ]);
     return {
       queues: qRes.data.queues || [],
       tickets: tRes.data.tickets || [],
     };
-  }, [businessFilter]);
+  }, [businessFilter, travelMode]);
 
   useEffect(() => {
     if (!userId) return;
@@ -277,15 +280,33 @@ export default function CustomerQueuesPage() {
                   <ListOrdered className="h-5 w-5 text-indigo-600" />
                   Available Queues
                 </h2>
-                {businessFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchParams({})}
-                    className="text-xs font-semibold text-indigo-600 hover:underline"
-                  >
-                    Show all businesses
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
+                    {['DRIVE', 'WALK'].map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setTravelMode(mode)}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                          travelMode === mode
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {mode === 'DRIVE' ? 'Driving' : 'Walking'}
+                      </button>
+                    ))}
+                  </div>
+                  {businessFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchParams({})}
+                      className="text-xs font-semibold text-indigo-600 hover:underline"
+                    >
+                      Show all businesses
+                    </button>
+                  )}
+                </div>
               </div>
 
               {queues.length === 0 ? (
@@ -346,6 +367,11 @@ export default function CustomerQueuesPage() {
                               Est. wait: <strong>{q.estimatedWaitMinutes} min</strong>
                             </span>
                           </div>
+                          <TravelEstimateBadge
+                            travelEstimate={q.travelEstimate}
+                            queueWaitMinutes={q.estimatedWaitMinutes}
+                            compact
+                          />
                         </div>
 
                         <button

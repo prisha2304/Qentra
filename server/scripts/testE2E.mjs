@@ -846,14 +846,12 @@ try {
     assert.equal(fillRes.status, 201);
     createdTicketIds.push(getId(fillRes.data.ticket));
 
-    // Add 2 WAITING tickets in srcQId
-    const [w1, w2, w3, w4, w5] = await Promise.all([
-      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W1' } }),
-      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W2' } }),
-      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W3' } }),
-      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W4' } }),
-      apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W5' } }),
-    ]);
+    // Add 5 WAITING tickets sequentially so sequence order matches t1..t5
+    const w1 = await apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W1' } });
+    const w2 = await apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W2' } });
+    const w3 = await apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W3' } });
+    const w4 = await apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W4' } });
+    const w5 = await apiReq(`/api/queues/${srcQId}/walk-in`, { method: 'POST', cookie: owner1.cookie, body: { walkInName: 'W5' } });
     const t1Id = getId(w1.data.ticket);
     const t2Id = getId(w2.data.ticket);
     const t3Id = getId(w3.data.ticket);
@@ -968,6 +966,143 @@ try {
     }
   });
 
+  await runTest('Identity: Phone OTP, Avatar validation, Address privacy & Travel fallback', async () => {
+    const idUser = await registerTempUser('CUSTOMER', 'identity');
+    const idUser2 = await registerTempUser('CUSTOMER', 'identity2');
+    const testPhone = `+141555${String(runId).slice(-6)}`;
+
+    // 1. Invalid E.164 rejected
+    const badPhone = await apiReq('/api/auth/phone/request-otp', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { phone: '12345' },
+    });
+    assert.equal(badPhone.status, 400);
+
+    // 2. Request OTP succeeds without exposing OTP
+    const reqOtp = await apiReq('/api/auth/phone/request-otp', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { phone: testPhone },
+    });
+    assert.equal(reqOtp.status, 200);
+    assert.equal(reqOtp.data.otp, undefined, 'OTP must never be exposed in API response');
+
+    // 3. Cooldown enforced on immediate resend
+    const resendCooldown = await apiReq('/api/auth/phone/request-otp', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { phone: testPhone },
+    });
+    assert.equal(resendCooldown.status, 429);
+
+    // 4. Wrong OTP rejected
+    const wrongOtp = await apiReq('/api/auth/phone/verify-otp', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { phone: testPhone, otp: '999999' },
+    });
+    assert.equal(wrongOtp.status, 400);
+
+    // 5. Valid dev-mock OTP verifies phone
+    const verifyOk = await apiReq('/api/auth/phone/verify-otp', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { phone: testPhone, otp: process.env.DEV_STATIC_OTP || '000000' },
+    });
+    assert.equal(verifyOk.status, 200);
+    assert.equal(verifyOk.data.user.phoneVerified, true);
+
+    // 6. Reuse of consumed OTP rejected
+    const reuseOtp = await apiReq('/api/auth/phone/verify-otp', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { phone: testPhone, otp: process.env.DEV_STATIC_OTP || '000000' },
+    });
+    assert.equal(reuseOtp.status, 400);
+
+    // 7. Phone ownership uniqueness (second user cannot claim same verified number)
+    const claimDup = await apiReq('/api/auth/phone/request-otp', {
+      method: 'POST',
+      cookie: idUser2.cookie,
+      body: { phone: testPhone },
+    });
+    assert.equal(claimDup.status, 409);
+
+    // 8. Changing phone invalidates verification
+    const changed = await apiReq('/api/auth/phone/change', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { phone: `+141566${String(runId).slice(-6)}` },
+    });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.data.user.phoneVerified, false);
+
+    // 9. Avatar validation: reject non-image payload, accept valid 32x32 PNG, then delete
+    const badAvatar = await apiReq('/api/auth/profile/avatar', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { dataUrl: 'data:image/png;base64,notapngpayload' },
+    });
+    assert.equal(badAvatar.status, 400);
+
+    // Minimal valid 32x32 PNG (IHDR width=32, height=32)
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(32, 0);
+    ihdr.writeUInt32BE(32, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // color type
+    const fakePng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+      Buffer.from('IHDR', 'ascii'),
+      ihdr,
+      Buffer.alloc(12),
+    ]);
+    const okAvatar = await apiReq('/api/auth/profile/avatar', {
+      method: 'POST',
+      cookie: idUser.cookie,
+      body: { dataUrl: `data:image/png;base64,${fakePng.toString('base64')}` },
+    });
+    assert.equal(okAvatar.status, 200, JSON.stringify(okAvatar.data));
+    assert.ok(okAvatar.data.user.avatarUrl.startsWith('/uploads/avatars/'));
+
+    const delAvatar = await apiReq('/api/auth/profile/avatar', {
+      method: 'DELETE',
+      cookie: idUser.cookie,
+    });
+    assert.equal(delAvatar.status, 200);
+    assert.equal(delAvatar.data.user.avatarUrl, '');
+
+    // 10. Address save + travel fallback (without GOOGLE_MAPS_API_KEY, never invents straight-line time)
+    const addrRes = await apiReq('/api/auth/profile/address', {
+      method: 'PATCH',
+      cookie: idUser.cookie,
+      body: {
+        line1: '350 5th Ave',
+        city: 'New York',
+        state: 'NY',
+        postalCode: '10118',
+        country: 'USA',
+        latitude: 40.7484,
+        longitude: -73.9857,
+      },
+    });
+    assert.equal(addrRes.status, 200);
+    assert.equal(addrRes.data.user.address.city, 'New York');
+
+    const availWithAddr = await apiReq('/api/queues/available?travelMode=DRIVE', {
+      cookie: idUser.cookie,
+    });
+    assert.equal(availWithAddr.status, 200);
+    const firstQ = availWithAddr.data.queues[0];
+    assert.ok(firstQ.travelEstimate);
+    if (!process.env.GOOGLE_MAPS_API_KEY) {
+      assert.equal(firstQ.travelEstimate.available, false);
+      assert.equal(firstQ.travelEstimate.travelMinutes, null);
+    }
+  });
+
   console.log(`\nE2E SUMMARY: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
 } finally {
@@ -1011,6 +1146,7 @@ try {
       await db.collection('businesses').deleteMany({ _id: { $in: bizObjIds } });
     }
     if (userIds.length) {
+      await db.collection('phoneotps').deleteMany({ user: { $in: userIds } });
       await db.collection('notifications').deleteMany({ recipient: { $in: userIds } });
       await db.collection('auditlogs').deleteMany({ actor: { $in: userIds } });
       await db.collection('users').deleteMany({ _id: { $in: userIds } });

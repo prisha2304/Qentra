@@ -51,6 +51,36 @@ const userSchema = new mongoose.Schema(
       default: '',
       maxlength: 25,
     },
+    phoneVerified: {
+      type: Boolean,
+      default: false,
+    },
+    phoneVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    avatarUrl: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 2000,
+    },
+    avatarStorageKey: {
+      type: String,
+      trim: true,
+      default: '',
+      select: false,
+    },
+    address: {
+      line1: { type: String, trim: true, default: '', maxlength: 200 },
+      apartment: { type: String, trim: true, default: '', maxlength: 80 },
+      city: { type: String, trim: true, default: '', maxlength: 100 },
+      state: { type: String, trim: true, default: '', maxlength: 100 },
+      postalCode: { type: String, trim: true, default: '', maxlength: 20 },
+      country: { type: String, trim: true, default: '', maxlength: 100 },
+      latitude: { type: Number, min: -90, max: 90, default: null },
+      longitude: { type: Number, min: -180, max: 180, default: null },
+    },
     favoriteBusinesses: [
       {
         type: mongoose.Schema.Types.ObjectId,
@@ -78,6 +108,7 @@ const userSchema = new mongoose.Schema(
     toJSON: {
       transform(_doc, ret) {
         delete ret.password;
+        delete ret.avatarStorageKey;
         delete ret.__v;
         return ret;
       },
@@ -85,6 +116,7 @@ const userSchema = new mongoose.Schema(
     toObject: {
       transform(_doc, ret) {
         delete ret.password;
+        delete ret.avatarStorageKey;
         delete ret.__v;
         return ret;
       },
@@ -104,6 +136,14 @@ userSchema.pre('save', async function hashPassword() {
 userSchema.methods.comparePassword = async function comparePassword(candidatePassword) {
   return bcrypt.compare(candidatePassword, this.password);
 };
+
+userSchema.index(
+  { phone: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { phoneVerified: true, phone: { $gt: '' } },
+  }
+);
 
 const User = mongoose.model('User', userSchema);
 

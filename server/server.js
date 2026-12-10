@@ -23,6 +23,7 @@ import { notFound, errorHandler } from './middleware/errorMiddleware.js';
 import { securityHeaders } from './middleware/securityMiddleware.js';
 import { initSocket } from './socket/socketHandler.js';
 import { startAutomationScheduler } from './services/automationService.js';
+import { LOCAL_AVATAR_DIR } from './services/storageService.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -36,9 +37,17 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '4mb' }));
 app.use(cookieParser());
+app.use(
+  '/uploads/avatars',
+  (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  },
+  express.static(LOCAL_AVATAR_DIR)
+);
 
 app.use('/api/health', healthRoutes);
 app.use('/api/auth', authRoutes);

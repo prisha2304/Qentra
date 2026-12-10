@@ -147,9 +147,13 @@ npm run build
 
 ## Current Project Limitations
 
-- **Rate Limiting Scope:** Auth rate limiting (`securityMiddleware.js`) uses an in-memory per-IP store, suitable for single-instance local/demo deployments (multi-instance production scaling would require a shared store such as Redis).
+- **Rate Limiting Scope:** Auth and OTP rate limiting (`securityMiddleware.js`) use an in-memory per-IP store, suitable for single-instance local/demo deployments (multi-instance production scaling would require a shared store such as Redis).
+- **Third-Party Credentials (Optional in Dev):**
+  - Without `SMS_PROVIDER=msg91` + `MSG91_AUTH_KEY` + `MSG91_TEMPLATE_ID`, phone OTP verification runs in `dev-mock` mode in development and **fails closed** in `NODE_ENV=production`.
+  - Without `STORAGE_PROVIDER=cloudinary` + `CLOUDINARY_*` keys, profile photos are stored locally under `server/uploads/avatars/`.
+  - Without `GOOGLE_MAPS_API_KEY`, manual address entry and optional browser geolocation work normally, while address autocomplete and live travel-time estimates display as unavailable (straight-line distance is never used as a driving/walking estimate).
 - **Browser Automation:** No automated Playwright/Cypress browser test suite is included; frontend UI flows are verified via `oxlint`, `vite build`, and manual browser testing.
-- **External Providers:** Paid SMS, email delivery, and payment gateways are intentionally omitted; notifications are delivered in-app and via Socket.IO.
+- **External Payment/Email Gateways:** Paid payment and email delivery providers are omitted by design.
 
 ## Documentation
 

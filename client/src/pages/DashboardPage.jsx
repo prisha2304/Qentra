@@ -18,6 +18,7 @@ import {
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
 import PlatformAdminDashboard from '../components/PlatformAdminDashboard';
+import TravelEstimateBadge from '../components/TravelEstimateBadge';
 import { useAuth } from '../context/authContextValue';
 
 function StatCard({ label, value, Icon }) {
@@ -232,6 +233,13 @@ export default function DashboardPage() {
                               {t.branch?.branchName} &middot; {t.status}
                               {t.position ? ` · #${t.position} (~${t.estimatedWaitMinutes}m)` : ''}
                             </p>
+                            {t.status === 'WAITING' && (
+                              <TravelEstimateBadge
+                                travelEstimate={t.travelEstimate}
+                                queueWaitMinutes={t.estimatedWaitMinutes}
+                                compact
+                              />
+                            )}
                           </div>
                           <Link
                             to={`/queues/tickets/${tid}`}

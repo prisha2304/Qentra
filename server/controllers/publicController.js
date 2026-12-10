@@ -108,7 +108,7 @@ export const getPublicBusinessProfile = asyncHandler(async (req, res) => {
 
   const [branches, rawServices] = await Promise.all([
     Branch.find({ business: business._id, isActive: true }).select(
-      'branchName address city state country contactNumber timezone useBusinessHours operatingHours holidays temporaryClosure'
+      'branchName address city state country contactNumber location timezone useBusinessHours operatingHours holidays temporaryClosure'
     ),
     Service.find({ business: business._id, isActive: true })
       .populate('branch', 'branchName city isActive')

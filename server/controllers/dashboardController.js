@@ -11,6 +11,7 @@ import QueueTicket, {
 } from '../models/QueueTicket.js';
 import StaffMembership, { STAFF_STATUSES } from '../models/StaffMembership.js';
 import User, { USER_ROLES } from '../models/User.js';
+import { estimateTravel } from '../services/routingService.js';
 import asyncHandler from '../utils/asyncHandler.js';
 
 const getUtcDayBounds = () => {
@@ -36,33 +37,36 @@ export const getDashboardSummary = asyncHandler(async (req, res) => {
 
   if (req.user.role === USER_ROLES.CUSTOMER) {
     const now = new Date();
-    const [activeTickets, upcomingAppointments, pastAppointmentsCount] = await Promise.all([
-      QueueTicket.find({
-        customer: req.user.id,
-        status: { $in: ACTIVE_TICKET_STATUSES },
-      })
-        .populate('business', 'businessName')
-        .populate('branch', 'branchName city')
-        .populate('queue', 'name averageServiceMinutes')
-        .sort({ joinedAt: -1 }),
-      Appointment.find({
-        customer: req.user.id,
-        startTime: { $gte: now },
-        status: { $in: ACTIVE_APPOINTMENT_STATUSES },
-      })
-        .populate('business', 'businessName')
-        .populate('branch', 'branchName city')
-        .populate('service', 'serviceName durationMinutes price')
-        .sort({ startTime: 1 })
-        .limit(5),
-      Appointment.countDocuments({
-        customer: req.user.id,
-        $or: [
-          { startTime: { $lt: now } },
-          { status: { $nin: ACTIVE_APPOINTMENT_STATUSES } },
-        ],
-      }),
-    ]);
+    const travelMode = req.query.travelMode || 'DRIVE';
+    const [activeTickets, upcomingAppointments, pastAppointmentsCount, customerUser] =
+      await Promise.all([
+        QueueTicket.find({
+          customer: req.user.id,
+          status: { $in: ACTIVE_TICKET_STATUSES },
+        })
+          .populate('business', 'businessName')
+          .populate('branch', 'branchName city location')
+          .populate('queue', 'name averageServiceMinutes')
+          .sort({ joinedAt: -1 }),
+        Appointment.find({
+          customer: req.user.id,
+          startTime: { $gte: now },
+          status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+        })
+          .populate('business', 'businessName')
+          .populate('branch', 'branchName city')
+          .populate('service', 'serviceName durationMinutes price')
+          .sort({ startTime: 1 })
+          .limit(5),
+        Appointment.countDocuments({
+          customer: req.user.id,
+          $or: [
+            { startTime: { $lt: now } },
+            { status: { $nin: ACTIVE_APPOINTMENT_STATUSES } },
+          ],
+        }),
+        User.findById(req.user.id).select('address'),
+      ]);
 
     const waitingQueueIds = [
       ...new Set(
@@ -91,15 +95,39 @@ export const getDashboardSummary = asyncHandler(async (req, res) => {
       posMap.set(wt._id.toString(), pos);
     }
 
-    const enrichedTickets = activeTickets.map((t) => {
-      const obj = t.toJSON();
-      if (t.status === TICKET_STATUSES.WAITING && t.queue) {
-        const pos = posMap.get(t._id.toString()) || 1;
-        obj.position = pos;
-        obj.estimatedWaitMinutes = (pos - 1) * (t.queue.averageServiceMinutes || 15);
-      }
-      return obj;
-    });
+    const enrichedTickets = await Promise.all(
+      activeTickets.map(async (t) => {
+        const obj = t.toJSON();
+        if (t.status === TICKET_STATUSES.WAITING && t.queue) {
+          const pos = posMap.get(t._id.toString()) || 1;
+          const waitMins = (pos - 1) * (t.queue.averageServiceMinutes || 15);
+          obj.position = pos;
+          obj.estimatedWaitMinutes = waitMins;
+          const travel = await estimateTravel({
+            originLat: customerUser?.address?.latitude ?? null,
+            originLng: customerUser?.address?.longitude ?? null,
+            destLat: t.branch?.location?.latitude ?? null,
+            destLng: t.branch?.location?.longitude ?? null,
+            mode: travelMode,
+          });
+          obj.travelEstimate = {
+            available: travel.available,
+            mode: travel.mode,
+            travelMinutes: travel.available ? travel.durationMinutes : null,
+            distanceMeters: travel.distanceMeters,
+            queueWaitMinutes: waitMins,
+            totalEstimatedMinutes:
+              travel.available && travel.durationMinutes !== null
+                ? travel.durationMinutes + waitMins
+                : null,
+            reason: travel.reason || '',
+            updatedAt: travel.updatedAt,
+            disclaimer: 'Informational estimate only; actual travel and wait times may vary.',
+          };
+        }
+        return obj;
+      })
+    );
 
     return res.status(200).json({
       status: 'success',

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, Clock, Loader2, MapPin, QrCode } from 'lucide-react';
 import api from '../api/axios';
 import AppHeader from '../components/AppHeader';
+import TravelEstimateBadge from '../components/TravelEstimateBadge';
 import { useAuth } from '../context/authContextValue';
 import { getSocket } from '../utils/socket';
 
@@ -10,6 +11,7 @@ export default function TicketDetailsPage() {
   const { ticketId } = useParams();
   const { user } = useAuth();
   const [ticket, setTicket] = useState(null);
+  const [travelMode, setTravelMode] = useState('DRIVE');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const backPath =
@@ -20,7 +22,7 @@ export default function TicketDetailsPage() {
   useEffect(() => {
     let ignore = false;
     api
-      .get(`/queues/tickets/${ticketId}`, { withCredentials: true })
+      .get(`/queues/tickets/${ticketId}?travelMode=${travelMode}`, { withCredentials: true })
       .then(({ data }) => {
         if (!ignore) setTicket(data.ticket);
       })
@@ -53,7 +55,7 @@ export default function TicketDetailsPage() {
       ignore = true;
       socket.off('ticket:position', handlePos);
     };
-  }, [ticketId]);
+  }, [ticketId, travelMode]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -109,18 +111,45 @@ export default function TicketDetailsPage() {
             )}
 
             {ticket.status === 'WAITING' && (
-              <div className="mt-6 flex items-center justify-center gap-6 border-t border-slate-100 pt-5 text-sm">
-                <div>
-                  <span className="text-slate-500">Position</span>
-                  <p className="text-xl font-bold text-indigo-600">#{ticket.position ?? '-'}</p>
+              <div className="mt-6 border-t border-slate-100 pt-5">
+                <div className="flex items-center justify-center gap-6 text-sm">
+                  <div>
+                    <span className="text-slate-500">Position</span>
+                    <p className="text-xl font-bold text-indigo-600">#{ticket.position ?? '-'}</p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Est. Wait</span>
+                    <p className="flex items-center gap-1 text-xl font-bold text-slate-900">
+                      <Clock className="h-4 w-4 text-slate-400" />
+                      {ticket.estimatedWaitMinutes ?? 0}m
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-slate-500">Est. Wait</span>
-                  <p className="flex items-center gap-1 text-xl font-bold text-slate-900">
-                    <Clock className="h-4 w-4 text-slate-400" />
-                    {ticket.estimatedWaitMinutes ?? 0}m
-                  </p>
-                </div>
+
+                {user?.role === 'CUSTOMER' && (
+                  <div className="mt-4">
+                    <div className="flex justify-center gap-1.5">
+                      {['DRIVE', 'WALK'].map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setTravelMode(mode)}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                            travelMode === mode
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {mode === 'DRIVE' ? 'Driving' : 'Walking'}
+                        </button>
+                      ))}
+                    </div>
+                    <TravelEstimateBadge
+                      travelEstimate={ticket.travelEstimate}
+                      queueWaitMinutes={ticket.estimatedWaitMinutes}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>

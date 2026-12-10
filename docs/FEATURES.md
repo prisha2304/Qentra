@@ -13,7 +13,8 @@
 - Digital queue ticket pass with scannable QR code (`/queues/tickets/:ticketId`)
 - Timezone-safe appointment booking with pre-selected business/branch/service links (`/appointments/book`)
 - Upcoming & past appointments, `.ics` confirmation download, rescheduling/cancellation within policy deadlines, and verified service reviews (`/appointments`)
-- Profile editing, notification preferences, and favorite businesses (`/profile`)
+- Profile editing, E.164 phone OTP verification, profile photo upload/removal, saved home/location address, notification preferences, and favorite businesses (`/profile`)
+- Location-aware travel time + queue wait + total arrival estimate breakdown on queue cards, ticket details, and dashboard (`/queues`, `/queues/tickets/:ticketId`, `/dashboard`)
 
 ## Business Owner (`BUSINESS_OWNER`)
 - Business registration & profile editing (`/businesses/new`, `/businesses`, `/businesses/:businessId`)
@@ -33,5 +34,6 @@
 - Branch-scoped queue operations (`/manage/queues`) and appointment management (`/manage/appointments`)
 
 ## Platform Admin (`PLATFORM_ADMIN`)
-- Platform overview metrics, business approval/rejection, search, and suspension/reactivation (`/admin/businesses`)
+- Rich SaaS administration dashboard with 10 live KPIs, 7d/14d/30d activity chart, business status distribution, recent businesses table, action centre, platform health, and audit feed (`/dashboard`)
+- Business approval/rejection, search, and suspension/reactivation (`/admin/businesses`)
 - Platform-wide audit logs (`/audit-logs`)

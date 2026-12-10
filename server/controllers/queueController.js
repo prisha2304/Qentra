@@ -10,9 +10,10 @@ import QueueTicket, {
 } from '../models/QueueTicket.js';
 import Service from '../models/Service.js';
 import StaffMembership, { STAFF_STATUSES } from '../models/StaffMembership.js';
-import { USER_ROLES } from '../models/User.js';
+import User, { USER_ROLES } from '../models/User.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { createNotification } from '../services/notificationService.js';
+import { estimateTravel } from '../services/routingService.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { verifyBusinessAndBranchAccess } from '../utils/businessAuth.js';
 import { getIO } from '../utils/socketRegistry.js';
@@ -101,6 +102,32 @@ const computeQueueMetrics = async (queue) => {
       ),
     };
   });
+};
+
+const buildArrivalEstimate = async ({ customerUser, branch, queueWaitMinutes, travelMode }) => {
+  const travel = await estimateTravel({
+    originLat: customerUser?.address?.latitude ?? null,
+    originLng: customerUser?.address?.longitude ?? null,
+    destLat: branch?.location?.latitude ?? null,
+    destLng: branch?.location?.longitude ?? null,
+    mode: travelMode,
+  });
+
+  const travelMinutes = travel.available ? travel.durationMinutes : null;
+  const totalEstimatedMinutes =
+    travelMinutes !== null ? travelMinutes + (queueWaitMinutes || 0) : null;
+
+  return {
+    available: travel.available,
+    mode: travel.mode,
+    travelMinutes,
+    distanceMeters: travel.distanceMeters,
+    queueWaitMinutes: queueWaitMinutes || 0,
+    totalEstimatedMinutes,
+    reason: travel.reason || '',
+    updatedAt: travel.updatedAt,
+    disclaimer: 'Informational estimate only; actual travel and wait times may vary.',
+  };
 };
 
 const emitQueueSnapshot = async (queue) => {
@@ -316,13 +343,16 @@ export const getManagedQueues = asyncHandler(async (req, res) => {
  * Customers browse active queues for approved, active businesses & branches.
  */
 export const getAvailableQueues = asyncHandler(async (req, res) => {
-  const { businessId, branchId } = req.query;
+  const { businessId, branchId, travelMode = 'DRIVE' } = req.query;
 
-  const approvedBusinesses = await Business.find({
-    approvalStatus: APPROVAL_STATUSES.APPROVED,
-    isActive: true,
-    isSuspended: { $ne: true },
-  }).select('_id');
+  const [approvedBusinesses, customerUser] = await Promise.all([
+    Business.find({
+      approvalStatus: APPROVAL_STATUSES.APPROVED,
+      isActive: true,
+      isSuspended: { $ne: true },
+    }).select('_id'),
+    req.user ? User.findById(req.user.id).select('address') : Promise.resolve(null),
+  ]);
   const approvedIds = approvedBusinesses.map((b) => b._id);
 
   const activeBranches = await Branch.find({
@@ -347,7 +377,7 @@ export const getAvailableQueues = asyncHandler(async (req, res) => {
 
   const rawQueues = await Queue.find(filter)
     .populate('business', 'businessName category')
-    .populate('branch', 'branchName city address')
+    .populate('branch', 'branchName city address location')
     .populate('service', 'serviceName durationMinutes price isActive branch')
     .sort({ createdAt: -1 });
 
@@ -368,19 +398,31 @@ export const getAvailableQueues = asyncHandler(async (req, res) => {
   ]);
   const countMap = new Map(counts.map((c) => [c._id.toString(), c.waitingCount]));
 
-  return res.status(200).json({
-    status: 'success',
-    queues: queues.map((q) => {
+  const enrichedQueues = await Promise.all(
+    queues.map(async (q) => {
       const waitingCount = countMap.get(q._id.toString()) || 0;
       const isFull = q.maxActiveTickets > 0 && waitingCount >= q.maxActiveTickets;
+      const estimatedWaitMinutes = waitingCount * (q.averageServiceMinutes || 15);
+      const travelEstimate = await buildArrivalEstimate({
+        customerUser,
+        branch: q.branch,
+        queueWaitMinutes: estimatedWaitMinutes,
+        travelMode,
+      });
       return {
         ...q.toJSON(),
         waitingCount,
         isFull,
         loadIndicator: computeQueueLoad(waitingCount, q.maxActiveTickets),
-        estimatedWaitMinutes: waitingCount * (q.averageServiceMinutes || 15),
+        estimatedWaitMinutes,
+        travelEstimate,
       };
-    }),
+    })
+  );
+
+  return res.status(200).json({
+    status: 'success',
+    queues: enrichedQueues,
   });
 });
 
@@ -687,12 +729,16 @@ export const getQueueTickets = asyncHandler(async (req, res) => {
  * GET /api/queues/my-tickets
  */
 export const getMyTickets = asyncHandler(async (req, res) => {
-  const tickets = await QueueTicket.find({ customer: req.user.id })
-    .populate('business', 'businessName')
-    .populate('branch', 'branchName city')
-    .populate('queue', 'name averageServiceMinutes')
-    .sort({ joinedAt: -1 })
-    .limit(50);
+  const travelMode = req.query.travelMode || 'DRIVE';
+  const [tickets, customerUser] = await Promise.all([
+    QueueTicket.find({ customer: req.user.id })
+      .populate('business', 'businessName')
+      .populate('branch', 'branchName city location')
+      .populate('queue', 'name averageServiceMinutes')
+      .sort({ joinedAt: -1 })
+      .limit(50),
+    User.findById(req.user.id).select('address'),
+  ]);
 
   const waitingQueueIds = [
     ...new Set(
@@ -721,17 +767,26 @@ export const getMyTickets = asyncHandler(async (req, res) => {
     posMap.set(wt._id.toString(), pos);
   }
 
-  const enriched = tickets.map((t) => {
-    const obj = t.toJSON();
-    if (t.status === TICKET_STATUSES.WAITING && t.queue) {
-      const pos = posMap.get(t._id.toString()) || 1;
-      obj.position = pos;
-      obj.estimatedWaitMinutes = (pos - 1) * (t.queue.averageServiceMinutes || 15);
-    } else {
-      obj.position = null;
-    }
-    return obj;
-  });
+  const enriched = await Promise.all(
+    tickets.map(async (t) => {
+      const obj = t.toJSON();
+      if (t.status === TICKET_STATUSES.WAITING && t.queue) {
+        const pos = posMap.get(t._id.toString()) || 1;
+        const waitMins = (pos - 1) * (t.queue.averageServiceMinutes || 15);
+        obj.position = pos;
+        obj.estimatedWaitMinutes = waitMins;
+        obj.travelEstimate = await buildArrivalEstimate({
+          customerUser,
+          branch: t.branch,
+          queueWaitMinutes: waitMins,
+          travelMode,
+        });
+      } else {
+        obj.position = null;
+      }
+      return obj;
+    })
+  );
 
   return res.status(200).json({
     status: 'success',
@@ -951,7 +1006,7 @@ export const getTicketDetails = asyncHandler(async (req, res) => {
 
   const ticket = await QueueTicket.findById(ticketId)
     .populate('business', 'businessName category')
-    .populate('branch', 'branchName address city contactNumber')
+    .populate('branch', 'branchName address city contactNumber location')
     .populate('queue', 'name averageServiceMinutes')
     .populate('service', 'serviceName durationMinutes');
 
@@ -996,12 +1051,24 @@ export const getTicketDetails = asyncHandler(async (req, res) => {
     margin: 1,
   });
 
+  let travelEstimate = null;
+  if (req.user.role === USER_ROLES.CUSTOMER && ticket.status === TICKET_STATUSES.WAITING) {
+    const customerUser = await User.findById(req.user.id).select('address');
+    travelEstimate = await buildArrivalEstimate({
+      customerUser,
+      branch: ticket.branch,
+      queueWaitMinutes: estimatedWaitMinutes || 0,
+      travelMode: req.query.travelMode || 'DRIVE',
+    });
+  }
+
   return res.status(200).json({
     status: 'success',
     ticket: {
       ...ticket.toJSON(),
       position,
       estimatedWaitMinutes,
+      travelEstimate,
       qrCodeDataUrl,
     },
   });

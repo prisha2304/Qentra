@@ -14,6 +14,19 @@ const formatSafeUser = (user) => ({
   role: user.role,
   isActive: user.isActive,
   phone: user.phone || '',
+  phoneVerified: Boolean(user.phoneVerified),
+  phoneVerifiedAt: user.phoneVerifiedAt || null,
+  avatarUrl: user.avatarUrl || '',
+  address: user.address || {
+    line1: '',
+    apartment: '',
+    city: '',
+    state: '',
+    postalCode: '',
+    country: '',
+    latitude: null,
+    longitude: null,
+  },
   favoriteBusinesses: (user.favoriteBusinesses || []).map((id) => id.toString()),
   notificationPreferences: user.notificationPreferences || {
     queueUpdates: true,
@@ -165,7 +178,12 @@ export const updateProfile = asyncHandler(async (req, res) => {
   }
 
   if (req.body.phone !== undefined) {
-    user.phone = String(req.body.phone).trim();
+    const nextPhone = String(req.body.phone).trim();
+    if (nextPhone !== (user.phone || '')) {
+      user.phone = nextPhone;
+      user.phoneVerified = false;
+      user.phoneVerifiedAt = null;
+    }
   }
 
   if (req.body.notificationPreferences && typeof req.body.notificationPreferences === 'object') {

@@ -68,6 +68,10 @@ const branchSchema = new mongoose.Schema(
       trim: true,
       maxlength: [100, 'Country cannot exceed 100 characters'],
     },
+    location: {
+      latitude: { type: Number, min: -90, max: 90, default: null },
+      longitude: { type: Number, min: -180, max: 180, default: null },
+    },
     contactNumber: {
       type: String,
       required: [true, 'Contact number is required'],

@@ -23,6 +23,8 @@ const INITIAL_FORM = {
   state: '',
   country: '',
   contactNumber: '',
+  latitude: '',
+  longitude: '',
 };
 
 const REQUIRED_FIELDS = [
@@ -107,6 +109,8 @@ export default function BusinessBranchesPage() {
       state: branch.state || '',
       country: branch.country || '',
       contactNumber: branch.contactNumber || '',
+      latitude: branch.location?.latitude ?? '',
+      longitude: branch.location?.longitude ?? '',
     });
     setFieldErrors({});
     setFormError('');
@@ -147,14 +151,21 @@ export default function BusinessBranchesPage() {
     if (!validate()) return;
 
     setIsSaving(true);
+    const payload = {
+      ...formData,
+      location: {
+        latitude: formData.latitude === '' ? null : Number(formData.latitude),
+        longitude: formData.longitude === '' ? null : Number(formData.longitude),
+      },
+    };
     try {
       if (editingId) {
-        await api.patch(`/businesses/${businessId}/branches/${editingId}`, formData, {
+        await api.patch(`/businesses/${businessId}/branches/${editingId}`, payload, {
           withCredentials: true,
         });
         setFormSuccess('Branch updated.');
       } else {
-        await api.post(`/businesses/${businessId}/branches`, formData, {
+        await api.post(`/businesses/${businessId}/branches`, payload, {
           withCredentials: true,
         });
         setFormSuccess('Branch created.');
@@ -343,6 +354,39 @@ export default function BusinessBranchesPage() {
                     {fieldErrors.contactNumber && (
                       <p className="mt-1 text-xs text-rose-600">{fieldErrors.contactNumber}</p>
                     )}
+                  </div>
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="latitude" className="block text-sm font-medium text-slate-700">
+                      Latitude <span className="text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      id="latitude"
+                      name="latitude"
+                      type="number"
+                      step="any"
+                      value={formData.latitude}
+                      onChange={handleChange}
+                      placeholder="40.7549"
+                      className={inputClass('latitude')}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="longitude" className="block text-sm font-medium text-slate-700">
+                      Longitude <span className="text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      id="longitude"
+                      name="longitude"
+                      type="number"
+                      step="any"
+                      value={formData.longitude}
+                      onChange={handleChange}
+                      placeholder="-73.9840"
+                      className={inputClass('longitude')}
+                    />
                   </div>
                 </div>
 
